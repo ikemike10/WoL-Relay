@@ -1,0 +1,865 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'models.dart';
+import 'native.dart';
+import 'net.dart';
+import 'relay_server.dart';
+import 'store.dart';
+
+String baseName(String path) => path.replaceAll('\\', '/').split('/').last;
+
+class AppState extends ChangeNotifier {
+  final ConfigStore _store = ConfigStore();
+  final RelayServer _server = RelayServer();
+
+  AppConfig cfg = AppConfig();
+
+  // ---------------- 環境 ----------------
+  String? lanIp;
+  TsInfo ts = TsInfo.none;
+
+  // ---------------- 中繼端 ----------------
+  int port = 8080;
+  String relayStatus = '等待操作…';
+  bool _nativeRunning = false;
+  Timer? _ticker;
+  bool _checkingNative = false;
+
+  // 掃描
+  bool scanning = false;
+  int scanDone = 0;
+  int scanTotal = 254;
+  List<ScanRow> scanRows = [];
+  String scanLabel = '';
+
+  // Android 原生狀態
+  bool bubbleEnabled = true;
+  bool canDrawOverlays = true;
+  bool hasNotifPermission = true;
+
+  // Windows 開機自啟動
+  bool autostartEnabled = false;
+
+  // ---------------- 控制端 ----------------
+  List<String> remoteNames = [];
+  Map<String, String> remoteRdp = {};
+  String? selectedName;
+  String rdpFile = '';
+  int rdpFieldRevision = 0;
+  String remoteStatus = '尚未取得清單';
+  bool remoteBusy = false;
+  bool polling = false;
+  int _pollToken = 0;
+
+  bool get isAndroid => Platform.isAndroid;
+  bool get isWindows => Platform.isWindows;
+
+  bool get relayRunning =>
+      Platform.isAndroid ? _nativeRunning : _server.running;
+
+  int get portNumber => port;
+
+  String get netLine =>
+      '本機區網 IP：${lanIp ?? '未知'}　｜　Tailscale IP：${ts.ip ?? '未偵測到'}';
+
+  String get tsText {
+    if (ts.online && ts.ip != null) {
+      final dns = (ts.dns != null && ts.dns!.isNotEmpty) ? '　${ts.dns}' : '';
+      return 'Tailscale：${ts.ip}$dns　● 已連線';
+    }
+    return 'Tailscale：未連線（請開啟 Tailscale 並登入同一帳號）';
+  }
+
+  bool get tsConnected => ts.online && ts.ip != null;
+
+  String get scanHint => Platform.isWindows
+      ? '找出同網段的電腦（Windows 可讀 ARP，會顯示 MAC）'
+      : '找出同網段的電腦（Android 10+ 多數讀不到 ARP，MAC 需手動輸入）';
+
+  String? get _startupCmdPath {
+    if (!Platform.isWindows) return null;
+    final appData = Platform.environment['APPDATA'];
+    if (appData == null || appData.isEmpty) return null;
+    return '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'
+        '\\WoLRelay_Relay.cmd';
+  }
+
+  // =========================================================================
+  // 初始化
+  // =========================================================================
+  Future<void> init({String? startRdp, bool startRelay = false}) async {
+    cfg = await _store.load();
+    port = 8080;
+    if (Platform.isWindows) {
+      final p = _startupCmdPath;
+      autostartEnabled = p != null && File(p).existsSync();
+    }
+    await refreshEnvironment();
+
+    if (Platform.isAndroid) {
+      await _syncNativeComputers();
+      bubbleEnabled = await Native.isBubbleEnabled();
+      canDrawOverlays = await Native.canDrawOverlays();
+      hasNotifPermission = await Native.hasNotificationPermission();
+      _nativeRunning = await Native.isRelayServiceRunning();
+      _ticker = Timer.periodic(const Duration(seconds: 2), (_) {
+        _checkNativeService();
+      });
+    }
+    if (startRdp != null && startRdp.trim().isNotEmpty) {
+      rdpFile = startRdp.trim();
+      rdpFieldRevision++;
+    }
+    notifyListeners();
+    if (startRelay && Platform.isWindows) {
+      await startRelayServiceAuto();
+    }
+  }
+
+  /// Windows `--relay` 開機自動啟動中繼（若清單為空仍啟動，等清單補上後即可用）。
+  Future<void> startRelayServiceAuto() async {
+    if (relayRunning) return;
+    if (Platform.isAndroid) {
+      if (cfg.computers.isEmpty) return;
+    }
+    await startRelay();
+  }
+
+  Future<void> _syncNativeComputers() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final json = jsonEncode(cfg.computers.map((c) => c.toJson()).toList());
+      await Native.syncComputers(json);
+    } catch (_) {}
+  }
+
+  Future<void> _persist() async {
+    await _store.save(cfg);
+    await _syncNativeComputers();
+  }
+
+  Future<void> refreshEnvironment() async {
+    try {
+      lanIp = await localIpv4();
+    } catch (_) {
+      lanIp = null;
+    }
+    try {
+      ts = await detectTailscale();
+    } catch (_) {
+      ts = TsInfo.none;
+    }
+    notifyListeners();
+  }
+
+  Future<void> onResume() async {
+    await refreshEnvironment();
+    if (Platform.isAndroid) {
+      canDrawOverlays = await Native.canDrawOverlays();
+      hasNotifPermission = await Native.hasNotificationPermission();
+      final running = await Native.isRelayServiceRunning();
+      if (running != _nativeRunning) {
+        _nativeRunning = running;
+        if (!running) relayStatus = '⏹ 服務已停止';
+      }
+      if (bubbleEnabled && canDrawOverlays && _nativeRunning) {
+        await Native.setBubbleEnabled(true);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _checkNativeService() async {
+    if (_checkingNative || !Platform.isAndroid) return;
+    _checkingNative = true;
+    try {
+      final running = await Native.isRelayServiceRunning();
+      if (running != _nativeRunning) {
+        _nativeRunning = running;
+        if (!running && !relayStatus.startsWith('❌')) {
+          relayStatus = '⏹ 服務已停止';
+        }
+        notifyListeners();
+      }
+    } catch (_) {
+    } finally {
+      _checkingNative = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _server.stop();
+    super.dispose();
+  }
+
+  Future<void> shutdown() async {
+    _ticker?.cancel();
+    if (Platform.isAndroid) {
+      try {
+        await Native.stopRelayService();
+      } catch (_) {}
+    } else {
+      await _server.stop();
+    }
+  }
+
+  // =========================================================================
+  // 中繼端：服務
+  // =========================================================================
+  Future<String?> startRelay() async {
+    if (relayRunning) return null;
+    if (Platform.isAndroid) {
+      await _syncNativeComputers();
+      final err = await Native.startRelayService();
+      if (err == null) {
+        _nativeRunning = true;
+        relayStatus = '✅ 中繼服務已啟動，監聽埠 $port（下拉通知列可見常駐通知）';
+        notifyListeners();
+        return null;
+      }
+      relayStatus = '❌ 無法啟動服務：$err';
+      notifyListeners();
+      return err;
+    }
+    final err = await _server.start(
+      computers: () => cfg.computers,
+      localIp: () => lanIp,
+      onWol: _onWolRequest,
+      port: port,
+    );
+    if (err == null) {
+      relayStatus = '✅ 中繼服務已啟動，監聽 ${_server.bindSummary}';
+      notifyListeners();
+      return null;
+    }
+    relayStatus = '❌ 無法啟動服務：$err';
+    notifyListeners();
+    return err;
+  }
+
+  void _onWolRequest(ComputerEntry entry) {
+    relayStatus = '📡 收到 /wol 請求：${entry.name}';
+    notifyListeners();
+  }
+
+  Future<void> stopRelay() async {
+    if (Platform.isAndroid) {
+      await Native.stopRelayService();
+      _nativeRunning = false;
+    } else {
+      await _server.stop();
+    }
+    relayStatus = '⏹ 服務已停止';
+    notifyListeners();
+  }
+
+  Future<void> copyTs() async {
+    final ip = ts.ip;
+    if (ip == null || ip.isEmpty) {
+      relayStatus = '⚠️ 偵測不到 Tailscale IP，請先登入 Tailscale';
+      notifyListeners();
+      return;
+    }
+    await copyToClipboard(ip);
+    relayStatus = '📋 已複製 $ip，請貼到遙控端';
+    notifyListeners();
+  }
+
+  Future<void> downloadTailscale() async {
+    await Native.openUrl('https://tailscale.com/download');
+    relayStatus = '🌐 已在瀏覽器開啟 Tailscale 下載頁';
+    notifyListeners();
+  }
+
+  // Android 懸浮視窗
+  Future<bool> toggleBubble(bool value) async {
+    bubbleEnabled = value;
+    await Native.setBubbleEnabled(value);
+    if (value) {
+      canDrawOverlays = await Native.canDrawOverlays();
+      if (canDrawOverlays) {
+        relayStatus = '✅ 懸浮視窗已開啟（可拖曳移動，點一下開 App）';
+      } else {
+        relayStatus = '⚠️ 需要「懸浮窗」權限，請按「授予懸浮窗權限」';
+      }
+    } else {
+      relayStatus = '懸浮視窗已關閉';
+    }
+    notifyListeners();
+    return value && !canDrawOverlays;
+  }
+
+  Future<void> requestOverlayPermission() async {
+    await Native.requestOverlayPermission();
+  }
+
+  Future<bool> requestNotificationPermission() async {
+    final granted = await Native.requestNotificationPermission();
+    hasNotifPermission = granted;
+    notifyListeners();
+    return granted;
+  }
+
+  Future<void> openNotificationSettings() async {
+    await Native.openNotificationSettings();
+  }
+
+  Future<void> setRelayStatus(String text) async {
+    relayStatus = text;
+    notifyListeners();
+  }
+
+  // Windows 開機自啟動
+  Future<String?> setAutostart(bool value) async {
+    final path = _startupCmdPath;
+    if (path == null) return '找不到啟動資料夾';
+    try {
+      final f = File(path);
+      if (value) {
+        if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
+        final exe = Platform.resolvedExecutable;
+        f.writeAsStringSync('@echo off\r\nstart "" "$exe" --relay\r\n');
+        autostartEnabled = true;
+        relayStatus = '✅ 已設定開機自動啟動中繼';
+      } else {
+        if (f.existsSync()) f.deleteSync();
+        autostartEnabled = false;
+        relayStatus = '已取消開機自動啟動';
+      }
+      notifyListeners();
+      return null;
+    } catch (e) {
+      relayStatus = '❌ 設定開機啟動失敗：$e';
+      notifyListeners();
+      return '$e';
+    }
+  }
+
+  // =========================================================================
+  // 中繼端：電腦清單
+  // =========================================================================
+  /// 儲存（新增或依名稱更新）；成功回傳格式化後的名稱。
+  Future<String?> saveComputer({
+    required String name,
+    required String mac,
+    required String ip,
+    required String rdp,
+  }) async {
+    final n = name.trim();
+    if (n.isEmpty) {
+      relayStatus = '⚠️ 請輸入電腦名稱';
+      notifyListeners();
+      return null;
+    }
+    final m = mac.trim();
+    if (m.isEmpty) {
+      relayStatus = '⚠️ 請輸入 MAC 位址';
+      notifyListeners();
+      return null;
+    }
+    String formatted;
+    try {
+      formatted = formatMac(parseMac(m));
+    } on MacFormatException catch (e) {
+      relayStatus = '⚠️ ${e.message}';
+      notifyListeners();
+      return null;
+    }
+    final entryIp = ip.trim();
+    final entryRdp = rdp.trim();
+    var found = false;
+    for (final c in cfg.computers) {
+      if (c.name.toLowerCase() == n.toLowerCase()) {
+        c.mac = formatted;
+        c.ip = entryIp;
+        c.rdp = entryRdp;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      cfg.computers.add(
+        ComputerEntry(name: n, mac: formatted, ip: entryIp, rdp: entryRdp),
+      );
+    }
+    await _persist();
+    relayStatus = '✅ 已儲存：$n';
+    notifyListeners();
+    return n;
+  }
+
+  Future<void> deleteComputer(String name) async {
+    cfg.computers.removeWhere(
+      (c) => c.name.toLowerCase() == name.toLowerCase(),
+    );
+    await _persist();
+    relayStatus = '已刪除：$name';
+    notifyListeners();
+  }
+
+  void setRelayStatusLocal(String text) {
+    relayStatus = text;
+    notifyListeners();
+  }
+
+  void setRemoteStatus(String text) {
+    remoteStatus = text;
+    notifyListeners();
+  }
+
+  Future<void> checkSelected(ComputerEntry c) async {
+    if (c.ip.trim().isEmpty) {
+      relayStatus = '⚠️ ${c.name} 未設定 IP，無法偵測';
+      notifyListeners();
+      return;
+    }
+    relayStatus = '⏳ 檢查 ${c.name}（${c.ip}）…';
+    notifyListeners();
+    final ok = await pingHost(c.ip);
+    relayStatus = ok
+        ? '🟢 ${c.name} 已上線（ping ${c.ip}）'
+        : '🔴 ${c.name} 離線（ping ${c.ip} 無回應）';
+    notifyListeners();
+  }
+
+  Future<AppDialog?> packetTest(ComputerEntry c) async {
+    if (c.mac.trim().isEmpty) {
+      relayStatus = '⚠️ ${c.name} 沒有 MAC，無法產生魔術封包';
+      notifyListeners();
+      return null;
+    }
+    relayStatus = '📡 正在送出魔術封包給 ${c.name} …';
+    notifyListeners();
+    final r = await sendWol(
+      c.mac,
+      c.ip,
+      rounds: 6,
+      extraPorts: true,
+      localIp: lanIp,
+    );
+    final online = c.ip.trim().isNotEmpty ? await pingHost(c.ip) : false;
+    if (!r.ok) {
+      relayStatus = '❌ 封包送出失敗';
+      notifyListeners();
+      return AppDialog(
+        title: '❌ 封包送出失敗',
+        message: '目標：${c.name}\nMAC：${c.mac}\n\n${r.errors.join('\n')}',
+      );
+    }
+    final lines = <String>[
+      '目標：${c.name}',
+      'MAC：${r.mac}',
+      '封包長度：${r.packetLength} bytes（正確為 102）',
+      '內容前 12 bytes：${r.hexPreview} …',
+      '（6 個 FF + MAC 重複 16 次）',
+      '',
+      '已送出：${r.sent} 個封包（共 ${r.rounds} 輪）',
+      '目的地：',
+      ...r.targets.map((t) => '  • $t'),
+    ];
+    if (r.errors.isNotEmpty) {
+      lines.addAll(['', '部分失敗：', ...r.errors.map((e) => '  • $e')]);
+    }
+    lines.add('');
+    if (online) {
+      lines.addAll([
+        'ℹ️ 電腦目前「在線」（ping 有回應）。',
+        '代表封包已正確產生並送出，但電腦本來就開著，',
+        '無法驗證「喚醒」。要驗證喚醒請先讓電腦進入',
+        '睡眠／休眠／關機，再按「開機」。',
+        '',
+        '建議測「休眠」或「關機」：',
+        '• 休眠 S4 → 有線可喚醒',
+        '• 關機 S5 → 有線可喚醒（最穩）',
+        '• 睡眠 S0 → 多半叫不醒（網卡不支援 S0ix 喚醒）',
+      ]);
+      relayStatus = '✅ 已送出 ${r.sent} 個封包（電腦在線，無法驗證喚醒）';
+    } else {
+      lines.addAll([
+        'ℹ️ 電腦目前「離線」（ping 無回應）。',
+        '若封包到達且 WoL 設定正確，約 10～30 秒內會開機。',
+      ]);
+      relayStatus = '✅ 已送出 ${r.sent} 個封包，等待電腦開機…';
+    }
+    notifyListeners();
+    return AppDialog(title: '🧪 封包測試結果', message: lines.join('\n'));
+  }
+
+  // =========================================================================
+  // 中繼端：區網掃描
+  // =========================================================================
+  Future<void> startScan() async {
+    if (scanning) return;
+    scanning = true;
+    scanRows = [];
+    scanDone = 0;
+    scanTotal = 254;
+    scanLabel = '掃描中… 0 / 254';
+    notifyListeners();
+
+    var ip = lanIp;
+    if (ip == null || !isIpv4(ip) || isTailscaleIp(ip)) {
+      ip = await localIpv4();
+      lanIp = ip;
+    }
+    if (ip == null || !isIpv4(ip) || isTailscaleIp(ip)) {
+      scanning = false;
+      relayStatus = '❌ 無法取得區網 IP，請先連上家中 Wi-Fi 或確認網路已連線';
+      notifyListeners();
+      return;
+    }
+    try {
+      final res = await scanLan(
+        baseIp: ip,
+        onProgress: (done, total) {
+          scanDone = done;
+          scanTotal = total;
+          scanLabel = '掃描中… $done / $total';
+          notifyListeners();
+        },
+      );
+      scanning = false;
+      scanRows = res.rows;
+      scanLabel =
+          '✅ 完成：找到 ${res.onlineCount} 台線上裝置'
+          '（含 ARP 表共 ${res.rows.length} 筆）';
+      if (res.rows.isNotEmpty) {
+        relayStatus = '📝 點擊任一結果即可帶入欄位，再按「儲存」';
+      }
+      notifyListeners();
+    } catch (e) {
+      scanning = false;
+      relayStatus = '❌ 掃描失敗：$e';
+      notifyListeners();
+    }
+  }
+
+  void noteScanRowApplied(ScanRow row) {
+    final hasMac = row.mac.trim().isNotEmpty && row.mac.trim() != '—';
+    if (hasMac) {
+      relayStatus = '📝 已帶入 ${row.ip} / ${row.mac}，按「儲存」新增';
+    } else {
+      relayStatus = '⚠️ 名稱/IP 已帶入，但沒有 MAC，請手動輸入';
+    }
+    notifyListeners();
+  }
+
+  // =========================================================================
+  // 控制端
+  // =========================================================================
+  String get defaultRelayIp {
+    if (cfg.lastRelayIp.isNotEmpty) return cfg.lastRelayIp;
+    return Platform.isWindows ? '100.74.183.88' : '';
+  }
+
+  String cleanRelayIp(String input) {
+    var raw = input.trim();
+    raw = raw.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+    raw = raw.split('/').first;
+    return raw;
+  }
+
+  Future<void> fetchRemoteList(String ipText) async {
+    final ip = cleanRelayIp(ipText);
+    if (ip.isEmpty) {
+      remoteStatus = '⚠️ 請先輸入中繼端 IP';
+      notifyListeners();
+      return;
+    }
+    remoteBusy = true;
+    remoteStatus = '⏳ 取得電腦清單…';
+    notifyListeners();
+    cfg.lastRelayIp = ip;
+    await _persist();
+    final r = await relayHttpGet(ip, '/computers');
+    if (r.isErr) {
+      remoteBusy = false;
+      remoteStatus = '❌ ${r.body}';
+      notifyListeners();
+      return;
+    }
+    if (!r.ok) {
+      remoteBusy = false;
+      remoteStatus = '❌ 伺服器回應：${r.code}';
+      notifyListeners();
+      return;
+    }
+    final names = <String>[];
+    final map = <String, String>{};
+    for (final line in const LineSplitter().convert(r.body)) {
+      if (line.trim().isEmpty) continue;
+      final parts = line.split('|');
+      final name = parts[0].trim();
+      if (name.isEmpty) continue;
+      names.add(name);
+      if (parts.length >= 3) {
+        final ipPart = parts[2].trim();
+        final rdpPart = parts.length >= 4 ? parts[3].trim() : '';
+        map[name] = rdpPart.isNotEmpty ? rdpPart : ipPart;
+      }
+    }
+    remoteNames = names;
+    remoteRdp = map;
+    remoteBusy = false;
+    if (names.isEmpty) {
+      selectedName = null;
+      rdpFile = '';
+      rdpFieldRevision++;
+      remoteStatus = '⚠️ 中繼端尚未新增任何電腦';
+    } else {
+      selectedName = names.first;
+      rdpFile = cfg.rdpFiles[names.first] ?? '';
+      rdpFieldRevision++;
+      remoteStatus = '✅ 已取得 ${names.length} 台電腦，請選擇後按「開機」或「遠端桌面」';
+    }
+    notifyListeners();
+  }
+
+  void selectRemote(String? name) {
+    selectedName = name;
+    rdpFile = (name == null) ? '' : (cfg.rdpFiles[name] ?? '');
+    rdpFieldRevision++;
+    if (name != null) {
+      if (rdpFile.isNotEmpty) {
+        remoteStatus = '📄 $name 使用 ${baseName(rdpFile)}，按「遠端桌面」連線';
+      } else {
+        remoteStatus = '這台尚未指定 RDP 檔，將用 IP／RDP 位址連線';
+      }
+    }
+    notifyListeners();
+  }
+
+  void setRdpText(String text) {
+    rdpFile = text;
+  }
+
+  Future<void> pickRdpFile(String? path) async {
+    if (path == null || path.trim().isEmpty) return;
+    rdpFile = path.trim();
+    cfg.rdpFile = rdpFile;
+    if (selectedName != null) cfg.rdpFiles[selectedName!] = rdpFile;
+    await _persist();
+    rdpFieldRevision++;
+    if (selectedName != null) {
+      remoteStatus = '📄 已設定「$selectedName」使用 ${baseName(rdpFile)}';
+    } else {
+      remoteStatus = '📄 已選擇 RDP 檔：${baseName(rdpFile)}';
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearRdpFile() async {
+    rdpFile = '';
+    if (selectedName != null) cfg.rdpFiles.remove(selectedName);
+    cfg.rdpFile = '';
+    await _persist();
+    rdpFieldRevision++;
+    if (selectedName != null) {
+      remoteStatus = '已清除「$selectedName」的 RDP 檔，改用 IP 連線';
+    } else {
+      remoteStatus = '已清除 RDP 檔，改用電腦 IP 連線';
+    }
+    notifyListeners();
+  }
+
+  Future<void> checkRemote(String ipText) async {
+    final ip = cleanRelayIp(ipText);
+    final name = selectedName;
+    if (ip.isEmpty || name == null) {
+      remoteStatus = '⚠️ 請先輸入 IP、取得清單並選擇電腦';
+      notifyListeners();
+      return;
+    }
+    remoteBusy = true;
+    remoteStatus = '⏳ 檢查 $name 狀態…';
+    notifyListeners();
+    final r = await relayHttpGet(
+      ip,
+      '/check?name=${Uri.encodeQueryComponent(name)}',
+    );
+    if (r.isErr) {
+      remoteStatus = '❌ ${r.body}';
+    } else if (r.ok && r.trimmed == 'online') {
+      remoteStatus = '🟢 $name 已上線';
+    } else {
+      remoteStatus = '🔴 $name 離線';
+    }
+    remoteBusy = false;
+    notifyListeners();
+  }
+
+  Future<void> wakeRemote(String ipText) async {
+    final ip = cleanRelayIp(ipText);
+    final name = selectedName;
+    if (ip.isEmpty) {
+      remoteStatus = '⚠️ 請先輸入中繼端 IP';
+      notifyListeners();
+      return;
+    }
+    if (name == null) {
+      remoteStatus = '⚠️ 請先按「取得電腦清單」並選擇一台電腦';
+      notifyListeners();
+      return;
+    }
+    if (polling) {
+      remoteStatus = '⏳ 正在等待上一台電腦上線…';
+      notifyListeners();
+      return;
+    }
+    remoteBusy = true;
+    remoteStatus = '📡 發送開機指令給 $name …';
+    notifyListeners();
+    cfg.lastRelayIp = ip;
+    await _persist();
+
+    final r = await relayHttpGet(
+      ip,
+      '/wol?name=${Uri.encodeQueryComponent(name)}',
+    );
+    if (r.isErr) {
+      remoteBusy = false;
+      remoteStatus = '❌ ${r.body}';
+      notifyListeners();
+      return;
+    }
+    if (r.code == '404') {
+      remoteBusy = false;
+      remoteStatus = '❌ 中繼端找不到這台電腦，請重新取得清單';
+      notifyListeners();
+      return;
+    }
+    if (!r.ok) {
+      remoteBusy = false;
+      remoteStatus = '❌ 伺服器回應：${r.code}';
+      notifyListeners();
+      return;
+    }
+    remoteStatus = '📡 開機指令已發送，等待 $name 上線…';
+    notifyListeners();
+
+    final token = ++_pollToken;
+    polling = true;
+    for (var i = 1; i <= 20; i++) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!polling || token != _pollToken) return;
+      final c = await relayHttpGet(
+        ip,
+        '/check?name=${Uri.encodeQueryComponent(name)}',
+      );
+      if (!polling || token != _pollToken) return;
+      if (c.ok && c.trimmed == 'online') {
+        polling = false;
+        remoteBusy = false;
+        remoteStatus = '✅ $name 已上線（等了約 ${i * 3} 秒）';
+        notifyListeners();
+        return;
+      }
+      if (c.isErr && i == 1) {
+        remoteStatus = '⚠️ ${c.body}';
+      } else {
+        remoteStatus = '⏳ 開機中… 已等待 ${i * 3} 秒 / 60 秒';
+      }
+      notifyListeners();
+    }
+    polling = false;
+    remoteBusy = false;
+    remoteStatus = '⚠️ 已等待 60 秒仍未上線，請確認 WoL 設定或電腦 IP';
+    notifyListeners();
+  }
+
+  Future<AppDialog?> openRemoteRdp() async {
+    final path = rdpFile.trim();
+    if (Platform.isWindows && path.isNotEmpty) {
+      if (!File(path).existsSync()) {
+        remoteStatus = '❌ RDP 檔不存在';
+        notifyListeners();
+        return AppDialog(
+          title: 'WoL Relay',
+          message: '找不到 RDP 檔：\n$path\n\n請重新選擇或按「清除」。',
+        );
+      }
+      cfg.rdpFile = path;
+      if (selectedName != null) cfg.rdpFiles[selectedName!] = path;
+      await _persist();
+      try {
+        await Process.start('mstsc', [path], mode: ProcessStartMode.detached);
+        remoteStatus = '🖥 已用 RDP 檔開啟：${baseName(path)}';
+        notifyListeners();
+      } catch (e) {
+        remoteStatus = '❌ 無法開啟遠端桌面：$e';
+        notifyListeners();
+        return AppDialog(title: 'WoL Relay', message: '無法開啟遠端桌面：\n$e');
+      }
+      return null;
+    }
+
+    final name = selectedName;
+    if (name == null) {
+      remoteStatus = '⚠️ 請先按「取得電腦清單」並選擇一台電腦';
+      notifyListeners();
+      return null;
+    }
+    var host = (remoteRdp[name] ?? '').trim();
+    if (host.isEmpty) {
+      remoteStatus = '⚠️ 這台電腦沒有 IP／RDP 位址，請回中繼端補上';
+      notifyListeners();
+      return null;
+    }
+    host = host.replaceFirst(RegExp(r'^rdp://', caseSensitive: false), '');
+    host = host.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+    host = host.split('/').first.trim();
+    if (!host.contains(':')) host = '$host:3389';
+
+    if (Platform.isWindows) {
+      try {
+        await Process.start('mstsc', [
+          '/v:$host',
+        ], mode: ProcessStartMode.detached);
+        remoteStatus = '🖥 已開啟遠端桌面：$host';
+        notifyListeners();
+      } catch (e) {
+        remoteStatus = '❌ 無法開啟遠端桌面：$e';
+        notifyListeners();
+        return AppDialog(title: 'WoL Relay', message: '無法開啟遠端桌面：\n$e');
+      }
+      return null;
+    }
+
+    final res = await Native.openRdp(host);
+    if (res == 'ok') {
+      remoteStatus = '🖥 正在開啟遠端桌面：$host';
+      notifyListeners();
+      return null;
+    }
+    if (res == 'need_install') {
+      remoteStatus = '⚠️ 找不到遠端桌面 App，請先安裝 Microsoft Remote Desktop';
+      notifyListeners();
+      return AppDialog(
+        title: '找不到遠端桌面 App',
+        message:
+            '請先安裝 Microsoft Remote Desktop（免費）。\n\n'
+            '安裝後再按一次「遠端桌面」，就會自動連到：\n$host\n\n'
+            '※ 被控電腦需已開啟「遠端桌面」功能（Windows 專業版以上），且 3389 埠可連線。',
+        rdpInstall: true,
+        copyText: host,
+      );
+    }
+    final msg = res.startsWith('error:') ? res.substring(6) : res;
+    remoteStatus = '❌ 無法開啟遠端桌面：$msg';
+    notifyListeners();
+    return null;
+  }
+
+  void resetRemoteBusy() {
+    remoteBusy = false;
+    polling = false;
+    _pollToken++;
+    notifyListeners();
+  }
+}
