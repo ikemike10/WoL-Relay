@@ -10,10 +10,10 @@
 
 | 分類 | 功能 |
 |---|---|
-| 中繼端 | HTTP 伺服器（預設 8080）：`/computers`、`/check?name=`、`/wol?name=` |
+| 中繼端 | HTTP 伺服器（預設 8080）：`/computers`、`/check?name=`、`/wol?name=`、Windows 的 `/shutdown?name=` |
 | WoL | 多輪多目標魔術封包（255.255.255.255:9、網段廣播 `.255:9`、目標 IP:9；封包測試另含 port 7） |
 | 網路 | Tailscale 狀態與裝置選擇、本機區網 IP 偵測、LAN 掃描（TCP 445/3389/139/80＋ARP 讀 MAC）、記住上次成功取得清單的中繼位址 |
-| 控制端 | 多台電腦清單、每台可綁定 `.rdp` 檔、TCP 檢查、喚醒、開啟 RDP（Android `rdp://`、Windows `mstsc`） |
+| 控制端 | 多台電腦清單、每台可綁定 `.rdp` 檔、TCP 檢查、喚醒、遠端關機、開啟 RDP（Android `rdp://`、Windows `mstsc`） |
 | Android | 前景服務常駐通知、懸浮窗、開機自動啟動、開啟或下載 Tailscale |
 | Windows | 系統匣圖示、關閉視窗可選「直接退出／最小化到系統匣」、`--relay` 自動啟動中繼、開機自啟 `.cmd`、`.rdp` 檔參數自動帶入、防火牆提示 |
 
@@ -33,7 +33,7 @@
 
 1. **中繼端**：在和目標電腦同一區網的常開裝置上，填寫目標電腦的名稱、實體網卡 MAC 和區網 IP，按「儲存」，再按「啟動中繼服務」。
 2. **控制端**：輸入中繼端的區網 IP、Tailscale IPv4 或 MagicDNS 名稱，按「取得電腦清單」。預設埠為 `8080`。
-3. 選擇電腦後按「開機」。目標電腦上線後，可按「遠端桌面」；Windows 另可為每台電腦指定 `.rdp` 檔。
+3. 選擇電腦後按「開機」。目標電腦上線後，可按「遠端桌面」；Windows 另可為每台電腦指定 `.rdp` 檔。需要關閉目標電腦時，確認工作已儲存後按「關機」；此功能要求中繼端是 Windows。
 
 ### 使用 Tailscale（1.6.1 起）
 
@@ -61,6 +61,7 @@ App 啟動時會從本專案的 GitHub Releases 檢查新版本；有新版時�
 | `GET /computers` | 取得電腦清單，每行 `name\|mac\|ip\|rdp` |
 | `GET /check?name=<名稱>` | 檢查目標電腦是否在線 |
 | `GET /wol?name=<名稱>` | 送出 WoL 封包，回應 `name=… /mac=… /sent= N packets /packet= N bytes /preview=… /targets=… /errors=…` |
+| `GET /shutdown?name=<名稱>` | 由 Windows 中繼端執行立即關機；Android 中繼端回覆 `501`（不支援） |
 
 ## 從原始碼建置
 

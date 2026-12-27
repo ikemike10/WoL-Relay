@@ -29,8 +29,9 @@ import java.net.URLDecoder
  * Android 中繼前景服務：
  * - 常駐通知（讓行程不被系統隨意回收）
  * - 懸浮小視窗（降低被回收機率，點一下回 App）
- * - 內建 HTTP 中繼伺服器（埠 8080）：/computers、/check?name=、/wol?name=
+ * - 內建 HTTP 中繼伺服器（埠 8080）：/computers、/check?name=、/wol?name=、/shutdown?name=
  *   （由原生 Kotlin 提供，App 被切到背景或開機自動啟動時也能運作）
+ * - Android 不支援 /shutdown，會回覆 501，避免控制端誤以為已關機
  */
 class RelayService : Service() {
     private var serverSocket: ServerSocket? = null
@@ -213,6 +214,11 @@ class RelayService : Service() {
             handler.post {
                 Toast.makeText(this, "WoL 已發送：${target.name}", Toast.LENGTH_SHORT).show()
             }
+            return
+        }
+
+        if (path == "/shutdown") {
+            respondText(socket, 501, "Android 中繼不支援遠端關機")
             return
         }
 

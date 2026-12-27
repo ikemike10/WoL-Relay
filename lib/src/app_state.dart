@@ -318,6 +318,7 @@ class AppState extends ChangeNotifier {
       computers: () => cfg.computers,
       localIp: () => lanIp,
       onWol: _onWolRequest,
+      onShutdown: _shutdownTarget,
       port: port,
     );
     if (err == null) {
@@ -333,6 +334,46 @@ class AppState extends ChangeNotifier {
   void _onWolRequest(ComputerEntry entry) {
     relayStatus = '📡 收到 /wol 請求：${entry.name}';
     notifyListeners();
+  }
+
+  Future<String?> _shutdownTarget(ComputerEntry entry) async {
+    if (!Platform.isWindows) return 'Android 中繼不支援遠端關機';
+    final host = entry.ip.trim();
+    if (host.isEmpty) return '${entry.name} 未設定區網 IP';
+    relayStatus = '⏻ 收到 /shutdown 請求：${entry.name}';
+    notifyListeners();
+    try {
+      final result = await Process.run('shutdown.exe', [
+        '/m',
+        '\\\\$host',
+        '/s',
+        '/t',
+        '0',
+        '/f',
+      ]).timeout(const Duration(seconds: 15));
+      if (result.exitCode == 0) {
+        relayStatus = '⏻ 已送出 ${entry.name} 的關機指令';
+        notifyListeners();
+        return null;
+      }
+      final output = '${result.stderr}\n${result.stdout}'.trim();
+      final error = output.isEmpty
+          ? 'Windows shutdown.exe 回傳錯誤碼 ${result.exitCode}'
+          : output;
+      relayStatus = '❌ 遠端關機失敗：$error';
+      notifyListeners();
+      return error;
+    } on TimeoutException {
+      const error = '遠端關機逾時，請確認目標電腦與權限設定';
+      relayStatus = '❌ $error';
+      notifyListeners();
+      return error;
+    } catch (e) {
+      final error = '無法執行遠端關機：$e';
+      relayStatus = '❌ $error';
+      notifyListeners();
+      return error;
+    }
   }
 
   Future<void> stopRelay() async {
@@ -866,6 +907,37 @@ class AppState extends ChangeNotifier {
     polling = false;
     remoteBusy = false;
     remoteStatus = '⚠️ 已等待 60 秒仍未上線，請確認 WoL 設定或電腦 IP';
+    notifyListeners();
+  }
+
+  Future<void> shutdownRemote(String ipText) async {
+    relayAddressChanged(ipText);
+    final ip = cleanRelayIp(ipText);
+    final name = selectedName;
+    if (ip.isEmpty || name == null) {
+      remoteStatus = '⚠️ 請先輸入 IP、取得清單並選擇一台電腦';
+      notifyListeners();
+      return;
+    }
+    if (remoteBusy) return;
+    remoteBusy = true;
+    remoteStatus = '⏳ 正在送出 $name 的關機指令…';
+    notifyListeners();
+    final r = await relayHttpGet(
+      ip,
+      '/shutdown?name=${Uri.encodeQueryComponent(name)}',
+    );
+    remoteBusy = false;
+    if (r.isErr) {
+      remoteStatus = '❌ ${r.body}';
+    } else if (r.code == '404') {
+      remoteStatus = '❌ 中繼端找不到這台電腦，請重新取得清單';
+    } else if (r.ok) {
+      remoteStatus = '✅ 已送出 $name 的關機指令';
+    } else {
+      final body = r.trimmed;
+      remoteStatus = body.isEmpty ? '❌ 伺服器回應：${r.code}' : '❌ $body';
+    }
     notifyListeners();
   }
 

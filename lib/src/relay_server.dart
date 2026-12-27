@@ -6,7 +6,7 @@ import 'models.dart';
 import 'net.dart';
 
 /// Windows 版中繼 HTTP 服務（Android 版由原生 RelayService.kt 提供，開機也能常駐）。
-/// 端點：/computers、/check?name=、/wol?name=
+/// 端點：/computers、/check?name=、/wol?name=、/shutdown?name=
 class RelayServer {
   final List<HttpServer> _servers = [];
   int _port = 8080;
@@ -17,8 +17,10 @@ class RelayServer {
   /// 目前實際監聽的位址摘要（提供給狀態列顯示）。
   String get bindSummary {
     if (_servers.isEmpty) return '';
-    final addrs =
-        _servers.map((s) => '${s.address.address}:${s.port}').toSet().toList();
+    final addrs = _servers
+        .map((s) => '${s.address.address}:${s.port}')
+        .toSet()
+        .toList();
     if (addrs.length == 1) return addrs.first;
     return '${addrs.first} 等 ${addrs.length} 個位址（埠 $_port）';
   }
@@ -27,6 +29,7 @@ class RelayServer {
     required List<ComputerEntry> Function() computers,
     required String? Function() localIp,
     required void Function(ComputerEntry entry) onWol,
+    required Future<String?> Function(ComputerEntry entry) onShutdown,
     int port = 8080,
   }) async {
     if (_servers.isNotEmpty) return null;
@@ -37,7 +40,7 @@ class RelayServer {
       final s = await HttpServer.bind(InternetAddress.anyIPv4, port);
       _servers.add(s);
       s.listen(
-        (req) => _handle(req, computers, localIp, onWol),
+        (req) => _handle(req, computers, localIp, onWol, onShutdown),
         onError: (_) {},
       );
       return null;
@@ -64,7 +67,7 @@ class RelayServer {
                 final s = await HttpServer.bind(InternetAddress(ip), port);
                 _servers.add(s);
                 s.listen(
-                  (req) => _handle(req, computers, localIp, onWol),
+                  (req) => _handle(req, computers, localIp, onWol, onShutdown),
                   onError: (_) {},
                 );
               } catch (_) {}
@@ -92,6 +95,7 @@ class RelayServer {
     List<ComputerEntry> Function() computers,
     String? Function() localIp,
     void Function(ComputerEntry) onWol,
+    Future<String?> Function(ComputerEntry) onShutdown,
   ) async {
     try {
       final path = req.uri.path;
@@ -158,6 +162,21 @@ class RelayServer {
         try {
           onWol(t);
         } catch (_) {}
+        return;
+      }
+
+      if (path == '/shutdown') {
+        final target = find(computers());
+        if (target == null) {
+          await _send(req, 404, 'not found');
+          return;
+        }
+        final error = await onShutdown(target);
+        if (error != null && error.isNotEmpty) {
+          await _send(req, 500, error);
+        } else {
+          await _send(req, 200, 'shutdown requested: ${target.name}');
+        }
         return;
       }
 

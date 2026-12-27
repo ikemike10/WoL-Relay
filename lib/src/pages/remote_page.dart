@@ -75,6 +75,27 @@ class _RemotePageState extends State<RemotePage> {
     if (dlg != null && mounted) await showAppDialog(context, dlg);
   }
 
+  Future<void> _shutdown() async {
+    final name = app.selectedName;
+    if (name == null) {
+      app.setRemoteStatus('⚠️ 請先按「取得電腦清單」並選擇一台電腦');
+      return;
+    }
+    final ok = await showConfirmDialog(
+      context,
+      title: '立即關閉電腦？',
+      message:
+          '將透過 Windows 中繼端立即關閉「$name」。\n'
+          '尚未儲存的工作可能會遺失。\n\n'
+          '中繼端帳號也必須具備目標電腦的遠端關機權限。\n'
+          '只有 Windows 中繼端支援遠端關機。',
+      confirmLabel: '立即關機',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    await app.shutdownRemote(_ip.text);
+  }
+
   Future<void> _pickRdpFile() async {
     try {
       final file = await openFile(
@@ -242,6 +263,15 @@ class _RemotePageState extends State<RemotePage> {
       icon: const Icon(Icons.desktop_windows_rounded, size: 18),
       label: const Text('遠端桌面'),
     );
+    final shutdownBtn = FilledButton.icon(
+      onPressed: app.remoteBusy || !hasSel ? null : _shutdown,
+      style: FilledButton.styleFrom(
+        backgroundColor: M3.err,
+        foregroundColor: Colors.white,
+      ),
+      icon: const Icon(Icons.power_off_rounded, size: 18),
+      label: const Text('關機'),
+    );
 
     return M3Card(
       title: '選擇電腦',
@@ -251,7 +281,7 @@ class _RemotePageState extends State<RemotePage> {
         children: [
           LayoutBuilder(
             builder: (context, c) {
-              if (c.maxWidth >= 660) {
+              if (c.maxWidth >= 900) {
                 return Row(
                   children: [
                     Expanded(flex: 4, child: dropdown),
@@ -261,6 +291,8 @@ class _RemotePageState extends State<RemotePage> {
                     checkBtn,
                     const SizedBox(width: 8),
                     rdpBtn,
+                    const SizedBox(width: 8),
+                    shutdownBtn,
                   ],
                 );
               }
@@ -272,7 +304,7 @@ class _RemotePageState extends State<RemotePage> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: [wakeBtn, checkBtn, rdpBtn],
+                    children: [wakeBtn, checkBtn, rdpBtn, shutdownBtn],
                   ),
                 ],
               );
@@ -366,12 +398,14 @@ class _RemotePageState extends State<RemotePage> {
               '4. 「遠端桌面」用 Windows 內建 mstsc 連線，需先開啟遠端桌面功能。\n'
               '5. 每台電腦可各自指定 .rdp 檔：選電腦後在「RDP 檔」按「瀏覽…」，\n'
               '　 之後按「遠端桌面」即以該檔（含帳號／設定）連線。\n\n'
+              '「關機」會要求 Windows 中繼端立即關閉目標電腦，請先儲存工作。\n\n'
               '喚醒成功率：休眠 S4／關機 S5 用有線最穩；睡眠 S0 多半叫不醒。'
         : '1. 兩端連上同一區網，或使用可互通的 Tailscale 網路。\n'
               '2. 中繼端（手機或常開電腦）先「啟動中繼服務」。\n'
               '3. 「取得電腦清單」→ 選電腦 →「開 機」；送出後每 3 秒偵測，最多等 60 秒。\n'
               '4. 「遠端桌面」會開啟 Microsoft Remote Desktop（需先安裝），被控電腦需開啟遠端桌面功能。\n'
               '5. 中繼端每台電腦的「RDP 位址」可填 Tailscale IP 或 MagicDNS，留空則用區網 IP。\n\n'
+              '「關機」只有 Windows 中繼端可用，會立即關閉目標電腦，請先儲存工作。\n\n'
               '喚醒成功率：休眠 S4／關機 S5 用有線最穩；睡眠 S0 多半叫不醒。';
     return M3Card(
       title: '說明',

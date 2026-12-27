@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:wolrelay/src/app_state.dart';
 import 'package:wolrelay/src/models.dart';
 import 'package:wolrelay/src/net.dart';
+import 'package:wolrelay/src/relay_server.dart';
 import 'package:wolrelay/src/store.dart';
 import 'package:wolrelay/src/tailscale.dart';
 
@@ -136,5 +137,42 @@ void main() {
     expect(app.remoteStatus, contains('回應格式不符'));
     expect(app.defaultRelayIp, address);
     expect(store.savedIp, address);
+  });
+
+  test('Windows 中繼的關機端點會依名稱呼叫回呼', () async {
+    final relay = RelayServer();
+    addTearDown(relay.stop);
+    final target = ComputerEntry(
+      name: '客廳電腦',
+      mac: '00:11:22:33:44:55',
+      ip: '192.168.1.20',
+    );
+    ComputerEntry? called;
+    final err = await relay.start(
+      computers: () => [target],
+      localIp: () => '192.168.1.2',
+      onWol: (_) {},
+      onShutdown: (entry) async {
+        called = entry;
+        return null;
+      },
+      port: 0,
+    );
+    expect(err, isNull);
+    final match = RegExp(r':(\d+)$').firstMatch(relay.bindSummary);
+    expect(match, isNotNull);
+    final port = int.parse(match!.group(1)!);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.getUrl(
+      Uri.parse(
+        'http://127.0.0.1:$port/shutdown?name=${Uri.encodeQueryComponent(target.name)}',
+      ),
+    );
+    final response = await request.close();
+    final body = await response.transform(const Utf8Decoder()).join();
+    expect(response.statusCode, 200);
+    expect(body, contains('shutdown requested: ${target.name}'));
+    expect(called, same(target));
   });
 }
