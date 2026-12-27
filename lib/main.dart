@@ -8,6 +8,7 @@ import 'package:tray_manager/legacy.dart' as tray;
 import 'package:window_manager/legacy.dart' as wm;
 
 import 'src/app_state.dart';
+import 'src/pages/about_page.dart';
 import 'src/pages/relay_page.dart';
 import 'src/pages/remote_page.dart';
 import 'src/theme.dart';
@@ -104,6 +105,29 @@ class _WolRelayAppState extends State<WolRelayApp> {
 // 主殼層：寬螢幕左側導覽列、窄螢幕底部導覽列
 // -----------------------------------------------------------------------------
 
+enum _Section {
+  relay(
+    '中繼端',
+    '讓這台裝置當家中轉機，代為發送開機封包；也可一起管理電腦清單與遠端桌面',
+    Icons.power_settings_new_rounded,
+    Icons.power_settings_new_rounded,
+  ),
+  remote(
+    '控制端',
+    '從遠端喚醒家中電腦，接著一鍵開啟遠端桌面',
+    Icons.desktop_windows_outlined,
+    Icons.desktop_windows_rounded,
+  ),
+  about('關於', '版本資訊與支援', Icons.info_outline_rounded, Icons.info_rounded);
+
+  const _Section(this.label, this.subtitle, this.icon, this.selectedIcon);
+
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final IconData selectedIcon;
+}
+
 class HomeShell extends StatefulWidget {
   final AppState app;
 
@@ -115,7 +139,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell>
     with wm.WindowListener, tray.TrayListener, WidgetsBindingObserver {
-  int _page = 0;
+  _Section _page = _Section.relay;
   bool _quitting = false;
   bool _closeDialogOpen = false;
   tray.Menu? _trayMenu;
@@ -127,7 +151,7 @@ class _HomeShellState extends State<HomeShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (Platform.isWindows) {
+    if (app.isWindows) {
       app.addListener(_onAppChanged);
       WidgetsBinding.instance.addPostFrameCallback((_) => _setupWindows());
     }
@@ -136,7 +160,7 @@ class _HomeShellState extends State<HomeShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (Platform.isWindows) {
+    if (app.isWindows) {
       app.removeListener(_onAppChanged);
       wm.windowManager.removeListener(this);
       tray.trayManager.removeListener(this);
@@ -299,12 +323,6 @@ class _HomeShellState extends State<HomeShell>
   // 版面
   // ---------------------------------------------------------------------------
 
-  static const _titles = ['中繼端', '控制端'];
-  static const _subtitles = [
-    '讓這台裝置當家中轉機，代為發送開機封包；也可一起管理電腦清單與遠端桌面',
-    '從遠端喚醒家中電腦，接著一鍵開啟遠端桌面',
-  ];
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -314,10 +332,11 @@ class _HomeShellState extends State<HomeShell>
           builder: (context, constraints) {
             final wide = constraints.maxWidth >= 900;
             final pages = IndexedStack(
-              index: _page,
+              index: _page.index,
               children: [
                 RelayPage(app: app),
                 RemotePage(app: app),
+                AboutPage(app: app),
               ],
             );
             if (wide) {
@@ -330,7 +349,7 @@ class _HomeShellState extends State<HomeShell>
                         left: false,
                         child: Column(
                           children: [
-                            _buildHeader(context, narrow: false),
+                            _buildHeader(narrow: false),
                             if (app.availableUpdate != null &&
                                 !app.updateDismissed)
                               UpdateBanner(app: app),
@@ -348,7 +367,7 @@ class _HomeShellState extends State<HomeShell>
                 bottom: false,
                 child: Column(
                   children: [
-                    _buildHeader(context, narrow: true),
+                    _buildHeader(narrow: true),
                     if (app.availableUpdate != null && !app.updateDismissed)
                       UpdateBanner(app: app),
                     Expanded(child: pages),
@@ -356,28 +375,22 @@ class _HomeShellState extends State<HomeShell>
                 ),
               ),
               bottomNavigationBar: NavigationBar(
-                selectedIndex: _page,
-                onDestinationSelected: (i) => setState(() => _page = i),
+                selectedIndex: _page.index,
+                onDestinationSelected: (i) =>
+                    setState(() => _page = _Section.values[i]),
                 backgroundColor: M3.surface,
                 indicatorColor: M3.primaryContainer,
                 surfaceTintColor: Colors.transparent,
-                destinations: const [
-                  NavigationDestination(
-                    icon: Icon(Icons.power_settings_new_rounded),
-                    selectedIcon: Icon(
-                      Icons.power_settings_new_rounded,
-                      color: M3.onPrimaryContainer,
+                destinations: [
+                  for (final section in _Section.values)
+                    NavigationDestination(
+                      icon: Icon(section.icon),
+                      selectedIcon: Icon(
+                        section.selectedIcon,
+                        color: M3.onPrimaryContainer,
+                      ),
+                      label: section.label,
                     ),
-                    label: '中繼端',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.desktop_windows_outlined),
-                    selectedIcon: Icon(
-                      Icons.desktop_windows_rounded,
-                      color: M3.onPrimaryContainer,
-                    ),
-                    label: '控制端',
-                  ),
                 ],
               ),
             );
@@ -445,19 +458,15 @@ class _HomeShellState extends State<HomeShell>
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Column(
                 children: [
-                  _RailTile(
-                    icon: Icons.power_settings_new_rounded,
-                    label: '中繼端',
-                    selected: _page == 0,
-                    onTap: () => setState(() => _page = 0),
-                  ),
-                  const SizedBox(height: 6),
-                  _RailTile(
-                    icon: Icons.desktop_windows_rounded,
-                    label: '控制端',
-                    selected: _page == 1,
-                    onTap: () => setState(() => _page = 1),
-                  ),
+                  for (final section in _Section.values) ...[
+                    if (section.index > 0) const SizedBox(height: 6),
+                    _RailTile(
+                      icon: section.selectedIcon,
+                      label: section.label,
+                      selected: _page == section,
+                      onTap: () => setState(() => _page = section),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -492,7 +501,7 @@ class _HomeShellState extends State<HomeShell>
     );
   }
 
-  Widget _buildHeader(BuildContext context, {required bool narrow}) {
+  Widget _buildHeader({required bool narrow}) {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         narrow ? 20 : 28,
@@ -504,12 +513,7 @@ class _HomeShellState extends State<HomeShell>
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (narrow) ...[
-            IconBadge(
-              icon: _page == 0
-                  ? Icons.power_settings_new_rounded
-                  : Icons.desktop_windows_rounded,
-              size: 38,
-            ),
+            IconBadge(icon: _page.selectedIcon, size: 38),
             const SizedBox(width: 11),
           ],
           Expanded(
@@ -517,7 +521,7 @@ class _HomeShellState extends State<HomeShell>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _titles[_page],
+                  _page.label,
                   style: TextStyle(
                     fontSize: narrow ? 22 : 25,
                     fontWeight: FontWeight.w800,
@@ -528,7 +532,7 @@ class _HomeShellState extends State<HomeShell>
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  _subtitles[_page],
+                  _page.subtitle,
                   style: const TextStyle(
                     fontSize: 12.5,
                     color: M3.onSurfaceVariant,
@@ -538,27 +542,7 @@ class _HomeShellState extends State<HomeShell>
               ],
             ),
           ),
-          IconButton(
-            tooltip: '檢查更新',
-            onPressed: app.checkingUpdate
-                ? null
-                : () async {
-                    await app.refreshUpdate(showError: true);
-                    if (!context.mounted || app.availableUpdate != null) return;
-                    if (app.updateError != null) {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(app.updateError!)));
-                    }
-                  },
-            icon: app.checkingUpdate
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.system_update_alt_rounded),
-          ),
+          if (_page != _Section.about) CheckUpdateButton(app: app),
         ],
       ),
     );

@@ -14,6 +14,7 @@
 | WoL | 多輪多目標魔術封包（255.255.255.255:9、網段廣播 `.255:9`、目標 IP:9；封包測試另含 port 7） |
 | 網路 | Tailscale 狀態與裝置選擇、本機區網 IP 偵測、LAN 掃描（TCP 445/3389/139/80＋ARP 讀 MAC）、記住上次成功取得清單的中繼位址 |
 | 控制端 | 多台電腦清單、每台可綁定 `.rdp` 檔、TCP 檢查、喚醒、遠端關機、開啟 RDP（Android `rdp://`、Windows `mstsc`） |
+| 關於 | 查看版本與平台、檢查更新、開啟 GitHub 專案與版本紀錄、回報問題、查看開源授權 |
 | Android | 前景服務常駐通知、懸浮窗、開機自動啟動、開啟或下載 Tailscale |
 | Windows | 系統匣圖示、關閉視窗可選「直接退出／最小化到系統匣」、`--relay` 自動啟動中繼、開機自啟 `.cmd`、`.rdp` 檔參數自動帶入、防火牆提示 |
 
@@ -52,7 +53,7 @@ App 啟動時會從本專案的 GitHub Releases 檢查新版本；有新版時�
 - Windows 下載免管理員安裝檔並啟動安裝程式。
 - Android 下載 APK 並開啟系統安裝畫面，首次使用可能需要允許 WoL Relay 安裝未知來源的應用程式。
 - 更新只會使用 HTTPS 的 GitHub Release 檔案；若檢查失敗，仍可照常使用原本的 WoL Relay 功能。
-- 標題列的更新圖示可隨時手動檢查；更新前仍由使用者確認安裝。
+- 按「中繼端」或「控制端」標題列的更新圖示，或到「關於」按「檢查更新」。更新前仍由使用者確認安裝。
 
 ### 中繼端 HTTP API
 
@@ -109,6 +110,7 @@ lib/
     theme.dart / widgets.dart / dialogs.dart   Material 3 主題與共用元件
     pages/relay_page.dart   中繼端頁面
     pages/remote_page.dart  控制端頁面
+    pages/about_page.dart   關於、更新與專案支援
 android/app/src/main/kotlin/...  Android 原生：前景服務 RelayService、懸浮窗、開機啟動
 windows/runner/             Windows 進入點（AppUserModelID 設定）、圖示資源
 installer/WoLRelay.iss      Inno Setup 安裝腳本

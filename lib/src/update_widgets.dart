@@ -3,6 +3,50 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'theme.dart';
 
+class CheckUpdateButton extends StatelessWidget {
+  final AppState app;
+  final bool showLabel;
+
+  const CheckUpdateButton({
+    super.key,
+    required this.app,
+    this.showLabel = false,
+  });
+
+  Future<void> _check(BuildContext context) async {
+    await app.refreshUpdate(showError: true);
+    if (!context.mounted) return;
+    final message = app.updateError;
+    if (message != null &&
+        (app.availableUpdate == null || app.updateDismissed)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final checking = app.checkingUpdate;
+    final onPressed = checking || app.updateInstalling
+        ? null
+        : () => _check(context);
+    final icon = checking
+        ? const SizedBox.square(
+            dimension: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.system_update_alt_rounded);
+    if (showLabel) {
+      return FilledButton.icon(
+        onPressed: onPressed,
+        icon: icon,
+        label: Text(checking ? '檢查中…' : '檢查更新'),
+      );
+    }
+    return IconButton(tooltip: '檢查更新', onPressed: onPressed, icon: icon);
+  }
+}
+
 class UpdateBanner extends StatelessWidget {
   final AppState app;
 

@@ -4,8 +4,9 @@ import 'dart:io';
 
 import 'theme.dart';
 
+const githubRepository = 'ikemike10/WoL-Relay';
 const _latestReleaseUrl =
-    'https://api.github.com/repos/ikemike10/WoL-Relay/releases/latest';
+    'https://api.github.com/repos/$githubRepository/releases/latest';
 
 class UpdateAsset {
   final String name;
