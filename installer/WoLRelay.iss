@@ -3,7 +3,7 @@
 ; 編譯：ISCC.exe WoLRelay.iss
 ; ---------------------------------------------------------------
 #define MyAppName "WoL Relay"
-#define MyAppVersion "1.6.2"
+#define MyAppVersion "1.6.3"
 #define MyAppExeName "wolrelay.exe"
 #define MyAppGUID "8E2A5C31-7B4E-4C1E-9A3D-2F6B1C7D9E40"
 #define ReleaseDir "..\build\windows\x64\runner\Release"
