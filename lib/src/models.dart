@@ -98,16 +98,6 @@ class ScanRow {
   });
 }
 
-class TsInfo {
-  final String? ip;
-  final String? dns;
-  final bool online;
-
-  const TsInfo({this.ip, this.dns, this.online = false});
-
-  static const none = TsInfo();
-}
-
 /// 對話框請求（由狀態層回傳，UI 負責顯示）。
 class AppDialog {
   final String title;

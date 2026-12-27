@@ -9,18 +9,24 @@ import 'native.dart';
 import 'net.dart';
 import 'relay_server.dart';
 import 'store.dart';
+import 'tailscale.dart';
 
 String baseName(String path) => path.replaceAll('\\', '/').split('/').last;
 
 class AppState extends ChangeNotifier {
-  final ConfigStore _store = ConfigStore();
+  AppState({ConfigStore? store}) : _store = store ?? ConfigStore();
+
+  final ConfigStore _store;
   final RelayServer _server = RelayServer();
 
   AppConfig cfg = AppConfig();
 
   // ---------------- 環境 ----------------
   String? lanIp;
-  TsInfo ts = TsInfo.none;
+  TsInfo ts = const TsInfo(TsStatus.unavailable);
+  Future<void>? _tsRefresh;
+  bool _disposed = false;
+  bool get refreshingTs => _tsRefresh != null;
 
   // ---------------- 中繼端 ----------------
   int port = 8080;
@@ -51,6 +57,7 @@ class AppState extends ChangeNotifier {
   String rdpFile = '';
   int rdpFieldRevision = 0;
   String remoteStatus = '尚未取得清單';
+  String? _listRelay;
   bool remoteBusy = false;
   bool polling = false;
   int _pollToken = 0;
@@ -62,19 +69,6 @@ class AppState extends ChangeNotifier {
       Platform.isAndroid ? _nativeRunning : _server.running;
 
   int get portNumber => port;
-
-  String get netLine =>
-      '本機區網 IP：${lanIp ?? '未知'}　｜　Tailscale IP：${ts.ip ?? '未偵測到'}';
-
-  String get tsText {
-    if (ts.online && ts.ip != null) {
-      final dns = (ts.dns != null && ts.dns!.isNotEmpty) ? '　${ts.dns}' : '';
-      return 'Tailscale：${ts.ip}$dns　● 已連線';
-    }
-    return 'Tailscale：未連線（請開啟 Tailscale 並登入同一帳號）';
-  }
-
-  bool get tsConnected => ts.online && ts.ip != null;
 
   String get scanHint => Platform.isWindows
       ? '找出同網段的電腦（Windows 可讀 ARP，會顯示 MAC）'
@@ -98,7 +92,8 @@ class AppState extends ChangeNotifier {
       final p = _startupCmdPath;
       autostartEnabled = p != null && File(p).existsSync();
     }
-    await refreshEnvironment();
+    unawaited(refreshTailscale());
+    lanIp = await localIpv4();
 
     if (Platform.isAndroid) {
       await _syncNativeComputers();
@@ -142,22 +137,30 @@ class AppState extends ChangeNotifier {
     await _syncNativeComputers();
   }
 
-  Future<void> refreshEnvironment() async {
-    try {
-      lanIp = await localIpv4();
-    } catch (_) {
-      lanIp = null;
-    }
+  // 兩頁共用同一次查詢；不讓 CLI 阻塞首頁或 --relay 啟動。
+  Future<void> refreshTailscale() {
+    final pending = _tsRefresh;
+    if (pending != null) return pending;
+    final refresh = _loadTailscale();
+    _tsRefresh = refresh;
+    notifyListeners();
+    return refresh;
+  }
+
+  Future<void> _loadTailscale() async {
     try {
       ts = await detectTailscale();
     } catch (_) {
-      ts = TsInfo.none;
+      ts = const TsInfo(TsStatus.unavailable);
+    } finally {
+      _tsRefresh = null;
+      if (!_disposed) notifyListeners();
     }
-    notifyListeners();
   }
 
   Future<void> onResume() async {
-    await refreshEnvironment();
+    unawaited(refreshTailscale());
+    lanIp = await localIpv4();
     if (Platform.isAndroid) {
       canDrawOverlays = await Native.canDrawOverlays();
       hasNotifPermission = await Native.hasNotificationPermission();
@@ -170,7 +173,7 @@ class AppState extends ChangeNotifier {
         await Native.setBubbleEnabled(true);
       }
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> _checkNativeService() async {
@@ -193,6 +196,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _ticker?.cancel();
     _server.stop();
     super.dispose();
@@ -267,13 +271,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     await copyToClipboard(ip);
-    relayStatus = '📋 已複製 $ip，請貼到遙控端';
-    notifyListeners();
-  }
-
-  Future<void> downloadTailscale() async {
-    await Native.openUrl('https://tailscale.com/download');
-    relayStatus = '🌐 已在瀏覽器開啟 Tailscale 下載頁';
+    relayStatus = '📋 已複製 $ip，請貼到控制端';
     notifyListeners();
   }
 
@@ -553,10 +551,7 @@ class AppState extends ChangeNotifier {
   // =========================================================================
   // 控制端
   // =========================================================================
-  String get defaultRelayIp {
-    if (cfg.lastRelayIp.isNotEmpty) return cfg.lastRelayIp;
-    return Platform.isWindows ? '100.74.183.88' : '';
-  }
+  String get defaultRelayIp => cfg.lastRelayIp;
 
   String cleanRelayIp(String input) {
     var raw = input.trim();
@@ -565,7 +560,20 @@ class AppState extends ChangeNotifier {
     return raw;
   }
 
+  void relayAddressChanged(String text) {
+    if (_listRelay == null || _listRelay == cleanRelayIp(text)) return;
+    _listRelay = null;
+    remoteNames = [];
+    remoteRdp = {};
+    selectedName = null;
+    rdpFile = '';
+    rdpFieldRevision++;
+    setRemoteStatus('中繼位址已變更，請重新取得電腦清單');
+  }
+
   Future<void> fetchRemoteList(String ipText) async {
+    if (remoteBusy) return;
+    relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     if (ip.isEmpty) {
       remoteStatus = '⚠️ 請先輸入中繼端 IP';
@@ -575,8 +583,6 @@ class AppState extends ChangeNotifier {
     remoteBusy = true;
     remoteStatus = '⏳ 取得電腦清單…';
     notifyListeners();
-    cfg.lastRelayIp = ip;
-    await _persist();
     final r = await relayHttpGet(ip, '/computers');
     if (r.isErr) {
       remoteBusy = false;
@@ -596,14 +602,22 @@ class AppState extends ChangeNotifier {
       if (line.trim().isEmpty) continue;
       final parts = line.split('|');
       final name = parts[0].trim();
-      if (name.isEmpty) continue;
+      if (parts.length < 3 || name.isEmpty || map.containsKey(name)) continue;
       names.add(name);
-      if (parts.length >= 3) {
-        final ipPart = parts[2].trim();
-        final rdpPart = parts.length >= 4 ? parts[3].trim() : '';
-        map[name] = rdpPart.isNotEmpty ? rdpPart : ipPart;
-      }
+      final ipPart = parts[2].trim();
+      final rdpPart = parts.length >= 4 ? parts[3].trim() : '';
+      map[name] = rdpPart.isNotEmpty ? rdpPart : ipPart;
     }
+    if (names.isEmpty && r.trimmed.isNotEmpty) {
+      remoteBusy = false;
+      setRemoteStatus('❌ 回應格式不符，請確認選到執行 WoL Relay 的裝置');
+      return;
+    }
+    if (cfg.lastRelayIp != ip) {
+      cfg.lastRelayIp = ip;
+      await _persist();
+    }
+    _listRelay = ip;
     remoteNames = names;
     remoteRdp = map;
     remoteBusy = false;
@@ -669,6 +683,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> checkRemote(String ipText) async {
+    relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     final name = selectedName;
     if (ip.isEmpty || name == null) {
@@ -695,6 +710,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> wakeRemote(String ipText) async {
+    relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     final name = selectedName;
     if (ip.isEmpty) {
@@ -715,9 +731,6 @@ class AppState extends ChangeNotifier {
     remoteBusy = true;
     remoteStatus = '📡 發送開機指令給 $name …';
     notifyListeners();
-    cfg.lastRelayIp = ip;
-    await _persist();
-
     final r = await relayHttpGet(
       ip,
       '/wol?name=${Uri.encodeQueryComponent(name)}',

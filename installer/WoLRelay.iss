@@ -3,7 +3,7 @@
 ; 編譯：ISCC.exe WoLRelay.iss
 ; ---------------------------------------------------------------
 #define MyAppName "WoL Relay"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.6.1"
 #define MyAppExeName "wolrelay.exe"
 #define MyAppGUID "8E2A5C31-7B4E-4C1E-9A3D-2F6B1C7D9E40"
 #define ReleaseDir "..\build\windows\x64\runner\Release"
@@ -12,14 +12,14 @@
 AppId={{8E2A5C31-7B4E-4C1E-9A3D-2F6B1C7D9E40}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-VersionInfoVersion=1.6.0
+VersionInfoVersion={#MyAppVersion}
 AppPublisher=WoL Relay
 DefaultDirName={autopf}\WoL Relay Flutter
 UsePreviousAppDir=no
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\..
-OutputBaseFilename=WoLRelay-Setup-1.6.0
+OutputBaseFilename=WoLRelay-Setup-{#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

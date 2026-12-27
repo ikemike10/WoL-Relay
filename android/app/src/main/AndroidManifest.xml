@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -65,6 +66,7 @@
     </application>
 
     <queries>
+        <package android:name="com.tailscale.ipn"/>
         <!-- 遠端桌面 App（Android 11+ 需宣告才偵測／開啟得到） -->
         <package android:name="com.microsoft.rdc.androidx"/>
         <package android:name="com.freerdp.afreerdp"/>

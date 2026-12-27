@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../dialogs.dart';
 import '../net.dart';
+import '../tailscale_widgets.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -52,14 +53,21 @@ class _RemotePageState extends State<RemotePage> {
 
   Future<void> _paste() async {
     final text = await readClipboard();
-    if (!mounted) return;
+    if (!mounted || app.remoteBusy) return;
     if (text == null) {
       app.setRemoteStatus('⚠️ 剪貼簿是空的');
       return;
     }
-    _ip.text = text;
-    _ip.selection = TextSelection.collapsed(offset: _ip.text.length);
-    app.setRemoteStatus('📋 已從剪貼簿貼上');
+    _setAddress(text, '已貼上中繼位址');
+  }
+
+  void _setAddress(String address, String message) {
+    _ip.value = TextEditingValue(
+      text: address,
+      selection: TextSelection.collapsed(offset: address.length),
+    );
+    app.relayAddressChanged(address);
+    app.setRemoteStatus('$message，請按「取得電腦清單」');
   }
 
   Future<void> _openRdp() async {
@@ -126,11 +134,13 @@ class _RemotePageState extends State<RemotePage> {
   Widget _buildConnectCard() {
     final ipField = TextField(
       controller: _ip,
+      enabled: !app.remoteBusy,
       keyboardType: TextInputType.url,
+      onChanged: app.relayAddressChanged,
       onSubmitted: (_) => app.fetchRemoteList(_ip.text),
       decoration: const InputDecoration(
-        labelText: '中繼 IP',
-        hintText: '100.x.y.z 或 100.x.y.z:8080',
+        labelText: '中繼位址',
+        hintText: 'IP 或 MagicDNS 名稱',
         prefixIcon: Icon(
           Icons.lan_rounded,
           size: 20,
@@ -173,19 +183,22 @@ class _RemotePageState extends State<RemotePage> {
                 children: [
                   ipField,
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      pasteBtn,
-                      const SizedBox(width: 8),
-                      Expanded(child: fetchBtn),
-                    ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [pasteBtn, fetchBtn],
                   ),
                 ],
               );
             },
           ),
           const SizedBox(height: 10),
-          const HintText('可貼 100.x.y.z，不需要 http://；兩端須在同一個 Tailscale 帳號'),
+          const HintText('同一區網可直接填中繼端的區網 IP，預設埠號為 8080。'),
+          const Divider(height: 22, color: M3.divider),
+          TailscaleBar(
+            app: app,
+            onSelectRelay: (peer) => _setAddress(peer.ip, '已選擇 ${peer.name}'),
+          ),
         ],
       ),
     );
@@ -207,16 +220,20 @@ class _RemotePageState extends State<RemotePage> {
             child: Text(n, overflow: TextOverflow.ellipsis),
           ),
       ],
-      onChanged: (v) => app.selectRemote(v),
+      onChanged: app.remoteBusy ? null : app.selectRemote,
     );
 
     final wakeBtn = FilledButton.icon(
-      onPressed: app.remoteBusy ? null : () => app.wakeRemote(_ip.text),
+      onPressed: app.remoteBusy || !hasSel
+          ? null
+          : () => app.wakeRemote(_ip.text),
       icon: const Icon(Icons.power_settings_new_rounded, size: 18),
       label: const Text('開 機'),
     );
     final checkBtn = FilledButton.tonalIcon(
-      onPressed: app.remoteBusy ? null : () => app.checkRemote(_ip.text),
+      onPressed: app.remoteBusy || !hasSel
+          ? null
+          : () => app.checkRemote(_ip.text),
       icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
       label: const Text('檢查'),
     );
@@ -343,14 +360,14 @@ class _RemotePageState extends State<RemotePage> {
   // ---------------------------------------------------------------------------
   Widget _buildHelpCard() {
     final text = app.isWindows
-        ? '1. 兩端登入同一個 Tailscale 帳號，狀態為「已連線」。\n'
+        ? '1. 兩端連上同一區網，或使用可互通的 Tailscale 網路。\n'
               '2. 中繼端（手機或常開電腦）先「啟動中繼服務」。\n'
               '3. 「取得電腦清單」→ 選電腦 →「開 機」；送出後每 3 秒偵測，最多等 60 秒。\n'
               '4. 「遠端桌面」用 Windows 內建 mstsc 連線，需先開啟遠端桌面功能。\n'
               '5. 每台電腦可各自指定 .rdp 檔：選電腦後在「RDP 檔」按「瀏覽…」，\n'
               '　 之後按「遠端桌面」即以該檔（含帳號／設定）連線。\n\n'
               '喚醒成功率：休眠 S4／關機 S5 用有線最穩；睡眠 S0 多半叫不醒。'
-        : '1. 兩端登入同一個 Tailscale 帳號，狀態為「已連線」。\n'
+        : '1. 兩端連上同一區網，或使用可互通的 Tailscale 網路。\n'
               '2. 中繼端（手機或常開電腦）先「啟動中繼服務」。\n'
               '3. 「取得電腦清單」→ 選電腦 →「開 機」；送出後每 3 秒偵測，最多等 60 秒。\n'
               '4. 「遠端桌面」會開啟 Microsoft Remote Desktop（需先安裝），被控電腦需開啟遠端桌面功能。\n'

@@ -30,7 +30,7 @@ class M3 {
   static const err = Color(0xFFB3261E);
   static const warn = Color(0xFF7A4F00);
 
-  static const version = '1.6.0';
+  static const version = '1.6.1';
 }
 
 ThemeData buildM3Theme() {

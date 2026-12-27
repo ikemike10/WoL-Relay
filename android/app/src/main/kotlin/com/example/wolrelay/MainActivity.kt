@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -168,6 +170,18 @@ class MainActivity : FlutterActivity() {
                     result.success(openUrl(url))
                 }
 
+                "tailscaleStatus" -> result.success(runCatching { tailscaleStatus() }.getOrNull())
+
+                "openTailscale" -> {
+                    val opened = runCatching {
+                        val intent = packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+                            ?: return@runCatching false
+                        startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    result.success(opened)
+                }
+
                 "openRdp" -> {
                     val host = call.argument<String>("host") ?: ""
                     result.success(openRdp(host))
@@ -211,6 +225,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun tailscaleStatus(): Map<String, Any> {
+        val installed = packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE) != null
+        if (!installed) return mapOf("installed" to false)
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork
+        val addresses = if (network != null &&
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        ) {
+            manager.getLinkProperties(network)?.linkAddresses?.mapNotNull { it.address.hostAddress }.orEmpty()
+        } else {
+            emptyList()
+        }
+        return mapOf("installed" to true, "vpnAddresses" to addresses)
+    }
+
     private fun openUrl(url: String): Boolean {
         if (url.isBlank()) return false
         return try {
@@ -247,6 +276,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         private const val CHANNEL = "wolrelay/native"
         private const val REQ_NOTIF = 1001
     }

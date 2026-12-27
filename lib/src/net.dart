@@ -52,7 +52,8 @@ String _two(int b) => b.toRadixString(16).padLeft(2, '0').toUpperCase();
 
 final RegExp _ipv4Re = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
 
-bool isIpv4(String s) => _ipv4Re.hasMatch(s);
+bool isIpv4(String s) =>
+    _ipv4Re.hasMatch(s) && InternetAddress.tryParse(s) != null;
 
 List<String> wolTargets({
   String? ip,
@@ -147,10 +148,9 @@ Future<WolResult> sendWol(
 // ---------------------------------------------------------------------------
 
 bool isTailscaleIp(String ip) {
-  if (!isIpv4(ip)) return false;
-  final p = ip.split('.').map(int.tryParse).toList();
-  if (p.any((x) => x == null)) return false;
-  return p[0] == 100 && p[1]! >= 64 && p[1]! <= 127;
+  if (!ip.startsWith('100.') || !isIpv4(ip)) return false;
+  final second = int.parse(ip.split('.')[1]);
+  return second >= 64 && second <= 127;
 }
 
 bool _isPrivateLan(String ip) {
@@ -246,75 +246,6 @@ Future<String?> localIpv4() async {
   }
 }
 
-/// 偵測 Tailscale IP（100.64.0.0/10）。Windows 另嘗試 tailscale.exe status --json 取得 DNS 名稱。
-Future<TsInfo> detectTailscale() async {
-  String? ip;
-  try {
-    final ifs = await NetworkInterface.list(
-      includeLoopback: false,
-      type: InternetAddressType.IPv4,
-    );
-    for (final nif in ifs) {
-      for (final a in nif.addresses) {
-        if (isTailscaleIp(a.address)) {
-          ip ??= a.address;
-          // 偏好 tun/ts 介面
-          final n = nif.name.toLowerCase();
-          if (n.contains('tailscale') ||
-              n.startsWith('tun') ||
-              n.startsWith('ts')) {
-            ip = a.address;
-          }
-        }
-      }
-    }
-  } catch (_) {}
-
-  String? dns;
-  var online = ip != null;
-  if (Platform.isWindows) {
-    final candidates = [
-      r'C:\Program Files\Tailscale\tailscale.exe',
-      r'C:\Program Files (x86)\Tailscale\tailscale.exe',
-      'tailscale',
-    ];
-    for (final exe in candidates) {
-      try {
-        final r = await Process.run(exe, [
-          'status',
-          '--json',
-        ]).timeout(const Duration(seconds: 8));
-        final data = jsonDecode(
-          utf8.decode(r.stdout as List<int>, allowMalformed: true),
-        );
-        if (data is Map) {
-          final me = data['Self'];
-          if (me is Map) {
-            ip ??= _firstIpv4FromList(me['TailscaleIPs']);
-            final d = (me['DNSName'] ?? '').toString().trim();
-            if (d.isNotEmpty) dns = d.replaceAll(RegExp(r'\.+$'), '');
-          }
-          online = data['BackendState'] == 'Running' && ip != null;
-        }
-        break;
-      } catch (_) {
-        continue;
-      }
-    }
-  }
-  return TsInfo(ip: ip, dns: dns, online: online);
-}
-
-String? _firstIpv4FromList(dynamic list) {
-  if (list is List) {
-    for (final x in list) {
-      final s = x.toString();
-      if (isIpv4(s)) return s;
-    }
-  }
-  return null;
-}
-
 /// ping 目標主機是否在線。
 Future<bool> pingHost(String ip, {int timeoutMs = 1000}) async {
   final target = ip.trim();
@@ -382,6 +313,11 @@ Future<HttpResult> relayHttpGet(String ipInput, String path) async {
   }
   if (host.isEmpty) return const HttpResult('ERR', 'IP 是空的');
 
+  final viaTailscale =
+      isTailscaleIp(host) || host.toLowerCase().endsWith('.ts.net');
+  final timeoutHint = viaTailscale
+      ? '請確認兩端的 Tailscale 可互通，且中繼服務已啟動'
+      : '請確認中繼位址、服務和防火牆設定';
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
   try {
     final uri = Uri.parse('http://$host:$port$path');
@@ -391,27 +327,25 @@ Future<HttpResult> relayHttpGet(String ipInput, String path) async {
         .transform(utf8.decoder)
         .join()
         .timeout(const Duration(seconds: 5));
-    client.close(force: true);
     return HttpResult('${resp.statusCode}', body);
   } on TimeoutException {
-    client.close(force: true);
-    return HttpResult(
-      'ERR',
-      '連線逾時（$host:$port）\n請確認遙控端的 Tailscale 已開啟，且中繼服務正在執行',
-    );
+    return HttpResult('ERR', '連線逾時（$host:$port）\n$timeoutHint');
   } on SocketException catch (e) {
-    client.close(force: true);
     final code = e.osError?.errorCode;
+    if (code == 110 || code == 10060 || e.message.contains('timed out')) {
+      return HttpResult('ERR', '連線逾時（$host:$port）\n$timeoutHint');
+    }
     if (code == 111 || code == 10061) {
-      return HttpResult('ERR', '無法連線 $host:$port\n中繼端的「啟動中繼服務」可能沒開');
+      return HttpResult('ERR', '連線遭拒（$host:$port）\n請在該裝置開啟 WoL Relay 並啟動中繼服務');
     }
     if (code == 7 || code == 11001) {
-      return HttpResult('ERR', '找不到位址：$host\n請確認 Tailscale IP 正確（100.x.y.z）');
+      return HttpResult('ERR', '找不到位址：$host\n請確認中繼端 IP 或主機名稱');
     }
-    return HttpResult('ERR', '連線失敗：${e.message}（$host:$port）');
+    return HttpResult('ERR', '連線失敗（$host:$port）\n$timeoutHint');
   } catch (e) {
-    client.close(force: true);
     return HttpResult('ERR', '${e.runtimeType}：$e');
+  } finally {
+    client.close(force: true);
   }
 }
 

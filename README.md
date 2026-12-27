@@ -12,9 +12,9 @@
 |---|---|
 | 中繼端 | HTTP 伺服器（預設 8080）：`/computers`、`/check?name=`、`/wol?name=` |
 | WoL | 多輪多目標魔術封包（255.255.255.255:9、網段廣播 `.255:9`、目標 IP:9；封包測試另含 port 7） |
-| 網路 | Tailscale IP（100.64.0.0/10）偵測、本機區網 IP 選擇、LAN 掃描（TCP 445/3389/139/80＋ARP 讀 MAC）、記住上次中繼 IP |
+| 網路 | Tailscale 狀態與裝置選擇、本機區網 IP 偵測、LAN 掃描（TCP 445/3389/139/80＋ARP 讀 MAC）、記住上次成功取得清單的中繼位址 |
 | 控制端 | 多台電腦清單、每台可綁定 `.rdp` 檔、TCP 檢查、喚醒、開啟 RDP（Android `rdp://`、Windows `mstsc`） |
-| Android | 前景服務常駐通知、懸浮窗（防被系統殺）、開機自動啟動、下載 Tailscale 按鈕 |
+| Android | 前景服務常駐通知、懸浮窗、開機自動啟動、開啟或下載 Tailscale |
 | Windows | 系統匣圖示、關閉視窗可選「直接退出／最小化到系統匣」、`--relay` 自動啟動中繼、開機自啟 `.cmd`、`.rdp` 檔參數自動帶入、防火牆提示 |
 
 ## 下載
@@ -23,18 +23,27 @@
 
 | 檔案 | 說明 |
 |---|---|
-| `WoLRelay-Setup-1.6.0.exe` | Windows 安裝檔（免管理員，安裝到 `%LOCALAPPDATA%\Programs\WoL Relay Flutter`，支援升級） |
-| `WoLRelay-Windows-1.6.0.zip` | Windows 可攜版（解壓後直接執行 `wolrelay.exe`） |
+| `WoLRelay-Setup-<版本>.exe` | Windows 安裝檔（免管理員，安裝到 `%LOCALAPPDATA%\Programs\WoL Relay Flutter`，支援升級） |
+| `WoLRelay-Windows-<版本>.zip` | Windows 可攜版（解壓後直接執行 `wolrelay.exe`） |
 | `WoLRelay-debug.apk` | Android 測試版 APK（Android 7.0+，`minSdk 24`） |
 
 > 本 Fork 的 APK 為 debug 簽章，適合個人安裝測試。
 
 ## 使用方式
 
-1. **中繼端**（家中 Windows 電腦或 Android 舊手機）：於「中繼端」頁面按「啟動中繼服務」，並允許防火牆存取。
-2. **控制端**（手機／外接電腦）：於「控制端」頁面輸入中繼端 IP（區網 IP 或 Tailscale IP，例如 `100.x.x.x`）與埠號 `8080`，按「測試連線」。
-3. 新增電腦（名稱、MAC、IP、可選 `.rdp` 檔），之後即可從清單一鍵「喚醒」或「遠端桌面」。
-4. Android App 保持前景服務常駐，並可開啟懸浮窗與開機自啟。
+1. **中繼端**：在和目標電腦同一區網的常開裝置上，填寫目標電腦的名稱、實體網卡 MAC 和區網 IP，按「儲存」，再按「啟動中繼服務」。
+2. **控制端**：輸入中繼端的區網 IP、Tailscale IPv4 或 MagicDNS 名稱，按「取得電腦清單」。預設埠為 `8080`。
+3. 選擇電腦後按「開機」。目標電腦上線後，可按「遠端桌面」；Windows 另可為每台電腦指定 `.rdp` 檔。
+
+### 使用 Tailscale（1.6.1 起）
+
+同一區網可直接使用。從外網連線時，請在中繼端和控制端分別安裝 [Tailscale](https://tailscale.com/download)，確認兩端能透過 Tailscale 互通。WoL Relay 不會代管帳號或自動修改 VPN 設定。
+
+- **Windows 控制端**：按「選擇中繼裝置」，搜尋名稱或 IP，選擇正在執行中繼服務的裝置，再按「取得電腦清單」。裝置列表取自本機 `tailscale status --json`，「在線」只表示 Tailscale 連線狀態。
+- **Windows 中繼端**：在「電腦清單」按「從 Tailscale 帶入 RDP」，選取目標電腦。只填入 RDP 位址及空白的名稱，保留區網 IP 和 MAC。確認後按「儲存」。
+- **Android**：可直接開啟或下載 Tailscale。回到 WoL Relay 會重新偵測 VPN 位址；系統提供的位址無法確認帳號狀態或列出其他裝置。可在中繼端按「複製 IP」，將位址傳到控制端貼上。
+
+> 中繼服務使用 HTTP，沒有內建身分驗證。請透過防火牆或 Tailscale 存取規則限制可連線的裝置，避免將 8080 埠公開至網際網路。
 
 ### 中繼端 HTTP API
 
@@ -82,7 +91,9 @@ lib/
     app_state.dart          應用狀態與邏輯（中繼、掃描、封包測試、控制端輪詢、RDP）
     models.dart             設定／電腦資料模型
     store.dart              儲存（Windows config.json / Android shared_preferences）
-    net.dart                MAC 解析、魔術封包、IP 評分、Tailscale 偵測、LAN 掃描
+    net.dart                MAC 解析、魔術封包、IP 評分、LAN 掃描
+    tailscale.dart          Tailscale 狀態解析與啟動
+    tailscale_widgets.dart  連線狀態與可搜尋的裝置清單
     relay_server.dart       Windows Dart HTTP 中繼伺服器
     native.dart             Android MethodChannel 橋接（wolrelay/native）
     theme.dart / widgets.dart / dialogs.dart   Material 3 主題與共用元件

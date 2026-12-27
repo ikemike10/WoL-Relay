@@ -18,6 +18,11 @@ class Native {
   }
 
   // ---------------- Android 原生 ----------------
+  static Future<Map?> tailscaleStatus() => _invoke<Map>('tailscaleStatus');
+
+  static Future<bool> openTailscale() async =>
+      await _invoke<bool>('openTailscale') ?? false;
+
   static Future<void> syncComputers(String json) async {
     await _invoke('syncComputers', {'json': json});
   }

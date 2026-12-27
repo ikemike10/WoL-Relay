@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../dialogs.dart';
 import '../models.dart';
+import '../tailscale.dart';
+import '../tailscale_widgets.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -61,6 +63,14 @@ class _RelayPageState extends State<RelayPage> {
       _ip.clear();
       _rdp.clear();
     });
+  }
+
+  Future<void> _pickRdpDevice() async {
+    final peer = await pickTailscalePeer(context, app, forRdp: true);
+    if (!mounted || peer == null) return;
+    if (_name.text.trim().isEmpty) _name.text = peer.name;
+    _rdp.text = peer.ip;
+    app.setRelayStatusLocal('已帶入 ${peer.name} 的 RDP 位址，請確認區網 IP 和 MAC 後儲存');
   }
 
   ComputerEntry? _selectedEntry() {
@@ -278,36 +288,24 @@ class _RelayPageState extends State<RelayPage> {
     return M3Card(
       title: '中繼服務',
       icon: Icons.power_settings_new_rounded,
-      trailing: const HintText('埠號 8080｜首次啟動若防火牆詢問，請按「允許存取」'),
+      trailing: app.isWindows
+          ? const HintText('埠號 8080｜首次啟動若防火牆詢問，請按「允許存取」')
+          : const HintText('埠號 8080'),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               StateChip(
-                text: running ? '● 執行中　埠 ${app.port}' : '● 未啟動',
-                tone: running ? Tone.ok : Tone.err,
+                text: running ? '● 執行中' : '● 未啟動',
+                tone: running ? Tone.ok : Tone.none,
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  app.tsText,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                    color: app.tsConnected ? M3.ok : M3.err,
-                  ),
-                ),
-              ),
+              HintText('本機區網 IP：${app.lanIp ?? '未偵測到'}'),
             ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            app.netLine,
-            style: const TextStyle(fontSize: 12, color: M3.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
           Wrap(
@@ -325,19 +323,11 @@ class _RelayPageState extends State<RelayPage> {
                 icon: const Icon(Icons.stop_rounded, size: 20),
                 label: const Text('停止服務'),
               ),
-              FilledButton.tonalIcon(
-                onPressed: () => app.copyTs(),
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                label: const Text('複製 IP'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => app.downloadTailscale(),
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: const Text('下載 Tailscale'),
-              ),
               if (app.isWindows) _buildAutostart(),
             ],
           ),
+          const Divider(height: 22, color: M3.divider),
+          TailscaleBar(app: app),
           if (app.isAndroid) ...[
             const SizedBox(height: 10),
             Row(
@@ -482,6 +472,24 @@ class _RelayPageState extends State<RelayPage> {
             tableHeight: 132,
             emptyText: '尚未新增電腦',
           ),
+          if (list.isNotEmpty ||
+              (app.isWindows && app.ts.status == TsStatus.connected))
+            Wrap(
+              children: [
+                if (list.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: _clearForm,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('新增電腦'),
+                  ),
+                if (app.isWindows && app.ts.status == TsStatus.connected)
+                  TextButton.icon(
+                    onPressed: app.refreshingTs ? null : _pickRdpDevice,
+                    icon: const Icon(Icons.devices_rounded, size: 18),
+                    label: const Text('從 Tailscale 帶入 RDP'),
+                  ),
+              ],
+            ),
           const SizedBox(height: 12),
           LayoutBuilder(
             builder: (context, c) {
@@ -507,7 +515,7 @@ class _RelayPageState extends State<RelayPage> {
                       controller: _ip,
                       keyboardType: TextInputType.url,
                       decoration: const InputDecoration(
-                        labelText: 'IP',
+                        labelText: '區網 IP',
                         hintText: '例：192.168.68.92',
                       ),
                     ),
