@@ -23,6 +23,21 @@ class Native {
   static Future<bool> openTailscale() async =>
       await _invoke<bool>('openTailscale') ?? false;
 
+  static Future<bool> installUpdate(String path) async {
+    if (isAndroid) {
+      return await _invoke<bool>('installApk', {'path': path}) ?? false;
+    }
+    if (Platform.isWindows) {
+      try {
+        await Process.start(path, const [], mode: ProcessStartMode.detached);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   static Future<void> syncComputers(String json) async {
     await _invoke('syncComputers', {'json': json});
   }

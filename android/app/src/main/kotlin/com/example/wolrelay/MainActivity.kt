@@ -10,11 +10,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.io.File
 
 /**
  * Flutter 與 Android 原生功能的橋樑：
@@ -182,6 +184,11 @@ class MainActivity : FlutterActivity() {
                     result.success(opened)
                 }
 
+                "installApk" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    result.success(installApk(path))
+                }
+
                 "openRdp" -> {
                     val host = call.argument<String>("host") ?: ""
                     result.success(openRdp(host))
@@ -247,6 +254,29 @@ class MainActivity : FlutterActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(i)
             true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun installApk(path: String): Boolean {
+        if (path.isBlank()) return false
+        return try {
+            val file = File(path)
+            if (!file.exists()) return false
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
         } catch (_: Exception) {
             false
         }

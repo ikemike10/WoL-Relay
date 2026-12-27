@@ -10,6 +10,7 @@ import 'net.dart';
 import 'relay_server.dart';
 import 'store.dart';
 import 'tailscale.dart';
+import 'update.dart';
 
 String baseName(String path) => path.replaceAll('\\', '/').split('/').last;
 
@@ -25,8 +26,17 @@ class AppState extends ChangeNotifier {
   String? lanIp;
   TsInfo ts = const TsInfo(TsStatus.unavailable);
   Future<void>? _tsRefresh;
+  UpdateInfo? availableUpdate;
+  Future<void>? _updateCheck;
+  DateTime? _lastUpdateCheck;
+  bool updateInstalling = false;
+  double updateProgress = 0;
+  String? updateError;
+  String? _dismissedUpdateTag;
   bool _disposed = false;
   bool get refreshingTs => _tsRefresh != null;
+  bool get checkingUpdate => _updateCheck != null;
+  bool get updateDismissed => availableUpdate?.tag == _dismissedUpdateTag;
 
   // ---------------- 中繼端 ----------------
   int port = 8080;
@@ -93,6 +103,7 @@ class AppState extends ChangeNotifier {
       autostartEnabled = p != null && File(p).existsSync();
     }
     unawaited(refreshTailscale());
+    unawaited(refreshUpdate());
     lanIp = await localIpv4();
 
     if (Platform.isAndroid) {
@@ -158,8 +169,80 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> refreshUpdate({bool showError = false}) {
+    final pending = _updateCheck;
+    if (pending != null) return pending;
+    final check = _loadUpdate(showError: showError);
+    _updateCheck = check;
+    notifyListeners();
+    return check;
+  }
+
+  Future<void> _loadUpdate({required bool showError}) async {
+    _lastUpdateCheck = DateTime.now();
+    updateError = null;
+    try {
+      final found = await UpdateService.checkLatest();
+      availableUpdate = found;
+      if (found != null) _dismissedUpdateTag = null;
+      if (found == null && showError) updateError = '目前已是最新版本';
+    } catch (e) {
+      if (showError) updateError = '無法檢查更新：$e';
+    } finally {
+      _updateCheck = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void dismissUpdate() {
+    final update = availableUpdate;
+    if (update == null) return;
+    _dismissedUpdateTag = update.tag;
+    notifyListeners();
+  }
+
+  Future<bool> installUpdate() async {
+    final update = availableUpdate;
+    if (update == null || updateInstalling) return false;
+    final asset = update.assetFor(android: isAndroid, windows: isWindows);
+    if (asset == null) {
+      await Native.openUrl(update.pageUrl);
+      return false;
+    }
+    updateInstalling = true;
+    updateProgress = 0;
+    updateError = null;
+    notifyListeners();
+    try {
+      final file = await UpdateService.download(
+        asset,
+        onProgress: (received, total) {
+          if (total > 0) updateProgress = received / total;
+          if (!_disposed) notifyListeners();
+        },
+      );
+      final opened = await Native.installUpdate(file.path);
+      if (!opened) {
+        updateError = '無法啟動安裝程式，已改為開啟下載頁';
+        await Native.openUrl(update.pageUrl);
+      }
+      return opened;
+    } catch (e) {
+      updateError = '更新失敗：$e';
+      return false;
+    } finally {
+      updateInstalling = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   Future<void> onResume() async {
     unawaited(refreshTailscale());
+    final lastUpdate = _lastUpdateCheck;
+    if (lastUpdate == null ||
+        DateTime.now().difference(lastUpdate) >= const Duration(hours: 6)) {
+      unawaited(refreshUpdate());
+    }
     lanIp = await localIpv4();
     if (Platform.isAndroid) {
       canDrawOverlays = await Native.canDrawOverlays();

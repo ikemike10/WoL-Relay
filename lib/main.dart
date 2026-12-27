@@ -11,6 +11,7 @@ import 'src/app_state.dart';
 import 'src/pages/relay_page.dart';
 import 'src/pages/remote_page.dart';
 import 'src/theme.dart';
+import 'src/update_widgets.dart';
 import 'src/widgets.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -329,7 +330,10 @@ class _HomeShellState extends State<HomeShell>
                         left: false,
                         child: Column(
                           children: [
-                            _buildHeader(narrow: false),
+                            _buildHeader(context, narrow: false),
+                            if (app.availableUpdate != null &&
+                                !app.updateDismissed)
+                              UpdateBanner(app: app),
                             Expanded(child: pages),
                           ],
                         ),
@@ -344,7 +348,9 @@ class _HomeShellState extends State<HomeShell>
                 bottom: false,
                 child: Column(
                   children: [
-                    _buildHeader(narrow: true),
+                    _buildHeader(context, narrow: true),
+                    if (app.availableUpdate != null && !app.updateDismissed)
+                      UpdateBanner(app: app),
                     Expanded(child: pages),
                   ],
                 ),
@@ -486,7 +492,7 @@ class _HomeShellState extends State<HomeShell>
     );
   }
 
-  Widget _buildHeader({required bool narrow}) {
+  Widget _buildHeader(BuildContext context, {required bool narrow}) {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         narrow ? 20 : 28,
@@ -531,6 +537,27 @@ class _HomeShellState extends State<HomeShell>
                 ),
               ],
             ),
+          ),
+          IconButton(
+            tooltip: '檢查更新',
+            onPressed: app.checkingUpdate
+                ? null
+                : () async {
+                    await app.refreshUpdate(showError: true);
+                    if (!context.mounted || app.availableUpdate != null) return;
+                    if (app.updateError != null) {
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(SnackBar(content: Text(app.updateError!)));
+                    }
+                  },
+            icon: app.checkingUpdate
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update_alt_rounded),
           ),
         ],
       ),
