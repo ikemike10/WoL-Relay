@@ -71,6 +71,48 @@ void main() {
     (await accepted).destroy();
   });
 
+  test('錯誤的 IPv4 位址或多餘路徑不應觸發連線或喚醒', () async {
+    final relay = _Relay();
+    var probes = 0;
+    final app = _App(
+      relayGet: relay.get,
+      rdpReady: (_) async {
+        probes++;
+        return true;
+      },
+    );
+    addTearDown(app.dispose);
+    for (final address in [
+      '192.168.1.999',
+      '192.168.1.2/24',
+      'rdp://pc/other',
+    ]) {
+      app.remoteRdp[_name] = address;
+      await app.quickConnect(_relay);
+      expect(probes, 0, reason: address);
+      expect(app.launches, 0);
+      expect(app.remoteBusy, isFalse);
+      expect(app.remoteStatus, startsWith('⚠️'));
+    }
+    expect(relay.requests, isEmpty);
+  });
+
+  test('切換電腦會取消進行中的探測，舊目標可達時也不啟動 RDP', () async {
+    final pending = Completer<bool>();
+    final relay = _Relay();
+    final app = _App(relayGet: relay.get, rdpReady: (_) => pending.future);
+    addTearDown(app.dispose);
+    app.remoteNames.add('另一台');
+    final run = app.quickConnect(_relay);
+    app.selectRemote('另一台');
+    pending.complete(true);
+    await run;
+    expect(app.selectedName, '另一台');
+    expect(app.remoteBusy, isFalse);
+    expect(app.launches, 0);
+    expect(relay.requests, isEmpty);
+  });
+
   test('Windows 從 UTF-16LE 及 UTF-8 的 .rdp 讀取實際目標，保留原檔', () async {
     final dir = await Directory.systemTemp.createTemp('wolrelay-rdp-');
     addTearDown(() => dir.delete(recursive: true));

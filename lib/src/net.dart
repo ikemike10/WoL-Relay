@@ -295,6 +295,33 @@ class HttpResult {
   bool get isErr => code == 'ERR';
   bool get ok => code == '200';
   String get trimmed => body.trim();
+
+  String get _relayError => switch (code) {
+    '404' => '❌ 中繼端找不到這台電腦，請重新取得清單',
+    'ERR' => '❌ $body',
+    _ => '❌ 中繼端回應：$code',
+  };
+
+  String? get checkError {
+    if (!ok) return _relayError;
+    if (trimmed == 'online' || trimmed == 'offline') return null;
+    return '❌ 無法辨識中繼端的電腦狀態';
+  }
+
+  // Windows 和 Android 中繼即使沒有送出任何封包也會回傳 HTTP 200。
+  static final _sentLine = RegExp(
+    r'^sent=[ \t]*(\d+)(?:[ \t]+packets?)?[ \t]*\r?$',
+    multiLine: true,
+  );
+
+  String? get wakeError {
+    if (!ok) return _relayError;
+    final matches = _sentLine.allMatches(body);
+    final sent = matches.length == 1 ? int.tryParse(matches.single[1]!) : null;
+    if (sent == null) return '❌ 無法從中繼端回應確認是否已送出開機封包';
+    if (sent == 0) return '❌ 中繼端未送出開機封包，請檢查 MAC 與網路設定';
+    return null;
+  }
 }
 
 /// HTTP GET 到中繼端。失敗時 code = 'ERR'、body = 原因。

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'net.dart' show isIpv4;
+
 /// 從控制端確認實際連線位址，可能與中繼端用來喚醒的區網 IP 不同。
 class RdpEndpoint {
   const RdpEndpoint._(this.host, this.port);
@@ -14,8 +16,7 @@ class RdpEndpoint {
     final raw = input
         .trim()
         .replaceFirst(RegExp(r'^(?:rdp|https?)://', caseSensitive: false), '')
-        .split('/')
-        .first;
+        .replaceFirst(RegExp(r'/$'), '');
     final match = RegExp(r'^(?:\[([0-9a-fA-F:.]+)\]|([\w.-]+))(?::(\d{1,5}))?$')
         .firstMatch(raw);
     if (match == null) {
@@ -27,6 +28,7 @@ class RdpEndpoint {
     final host = match[1] ?? match[2]!;
     if ((match[1] != null &&
             InternetAddress.tryParse(host)?.type != InternetAddressType.IPv6) ||
+        (RegExp(r'^\d+(?:\.\d+)+$').hasMatch(host) && !isIpv4(host)) ||
         host.startsWith('.') ||
         host.startsWith('-') ||
         host.contains('..')) {

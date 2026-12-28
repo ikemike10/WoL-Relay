@@ -33,8 +33,23 @@ class AppConfig {
   String lastRelayIp = '';
   String rdpFile = '';
   Map<String, String> rdpFiles = {};
+  final _otherRelayFiles = <String, Map<String, String>>{};
 
   AppConfig();
+
+  /// 舊版的 rdp_files 屬於上次成功連線的中繼；其餘中繼各自保留綁定。
+  void rememberRelay(String address) {
+    String key(String value) =>
+        value.toLowerCase().replaceFirst(RegExp(r':8080$'), '');
+    final previous = key(lastRelayIp);
+    final next = key(address);
+    if (previous.isNotEmpty && previous != next) {
+      if (rdpFiles.isNotEmpty) _otherRelayFiles[previous] = rdpFiles;
+      rdpFiles = _otherRelayFiles.remove(next) ?? {};
+      rdpFile = '';
+    }
+    lastRelayIp = address;
+  }
 
   /// 舊版 Windows 的 config.json 格式（snake_case，相容沿用）。
   Map<String, dynamic> toJson() => {
@@ -42,7 +57,23 @@ class AppConfig {
     'last_relay_ip': lastRelayIp,
     'rdp_file': rdpFile,
     'rdp_files': rdpFiles,
+    if (_otherRelayFiles.isNotEmpty) 'other_relay_rdp_files': _otherRelayFiles,
   };
+
+  static Map<String, String> _readFiles(Object? raw) {
+    final files = <String, String>{};
+    if (raw is Map) {
+      raw.forEach((name, path) {
+        if (name is String &&
+            name.trim().isNotEmpty &&
+            path is String &&
+            path.trim().isNotEmpty) {
+          files[name] = path;
+        }
+      });
+    }
+    return files;
+  }
 
   factory AppConfig.fromJson(Map<String, dynamic> j) {
     final cfg = AppConfig();
@@ -58,13 +89,13 @@ class AppConfig {
     }
     cfg.lastRelayIp = (j['last_relay_ip'] ?? '').toString();
     cfg.rdpFile = (j['rdp_file'] ?? '').toString();
-    final rf = j['rdp_files'];
-    if (rf is Map) {
-      rf.forEach((k, v) {
-        final key = k.toString();
-        final val = v.toString();
-        if (key.trim().isNotEmpty && val.trim().isNotEmpty) {
-          cfg.rdpFiles[key] = val;
+    cfg.rdpFiles = _readFiles(j['rdp_files']);
+    final others = j['other_relay_rdp_files'];
+    if (others is Map) {
+      others.forEach((address, raw) {
+        final files = _readFiles(raw);
+        if (address is String && files.isNotEmpty) {
+          cfg._otherRelayFiles[address] = files;
         }
       });
     }

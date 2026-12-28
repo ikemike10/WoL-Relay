@@ -98,32 +98,25 @@ class QuickConnect {
     final query = 'name=${Uri.encodeQueryComponent(name)}';
     onProgress(status = '⏳ 正在向中繼端確認 $name 是否上線…');
     final check = await get(relay, '/check?$query');
-    if (!_active || !_relayOk(check)) return;
+    if (!_active) return;
+    final checkError = check.checkError;
+    if (checkError != null) {
+      _finish('$checkError，未送出開機指令');
+      return;
+    }
     if (check.trimmed == 'online') {
       onProgress(status = '⏳ $name 已上線，等待遠端桌面就緒…');
       return;
     }
-    if (check.trimmed != 'offline') {
-      _finish('❌ 無法辨識中繼端的電腦狀態，未送出開機指令');
-      return;
-    }
     onProgress(status = '📡 $name 離線，正在發送開機指令…');
+    if (!_active) return;
     final wake = await get(relay, '/wol?$query');
-    if (!_active || !_relayOk(wake)) return;
-    if (RegExp(r'^sent=0\b', multiLine: true).hasMatch(wake.body)) {
-      _finish('❌ 中繼端未送出開機封包，請檢查 MAC 與網路設定');
+    if (!_active) return;
+    final wakeError = wake.wakeError;
+    if (wakeError != null) {
+      _finish(wakeError);
       return;
     }
     onProgress(status = '📡 已送出開機指令，等待 $name 的遠端桌面就緒…');
-  }
-
-  bool _relayOk(HttpResult result) {
-    if (result.ok) return true;
-    _finish(switch (result.code) {
-      '404' => '❌ 中繼端找不到這台電腦，請重新取得清單',
-      'ERR' => '❌ ${result.body}',
-      _ => '❌ 中繼端回應：${result.code}',
-    });
-    return false;
   }
 }

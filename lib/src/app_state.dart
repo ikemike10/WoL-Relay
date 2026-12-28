@@ -77,8 +77,9 @@ class AppState extends ChangeNotifier {
   String remoteStatus = '尚未取得清單';
   String? _listRelay;
   bool remoteBusy = false;
-  bool polling = false;
-  int _pollToken = 0;
+  Completer<void>? _wake;
+  Timer? _pollTimer;
+  bool get polling => _pollTimer != null;
   QuickConnect? _quick;
   bool get connecting => _quick != null;
   int get connectSeconds => _quick?.elapsed ?? 0;
@@ -292,6 +293,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _finishWake();
     _quick?.cancel();
     _quick = null;
     _ticker?.cancel();
@@ -301,6 +303,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> shutdown() async {
     cancelQuickConnect();
+    _finishWake();
     _ticker?.cancel();
     if (Platform.isAndroid) {
       try {
@@ -510,6 +513,11 @@ class AppState extends ChangeNotifier {
     }
     final entryIp = ip.trim();
     final entryRdp = rdp.trim();
+    // /computers 以直線分欄、換行分筆，兩個平台都沒有跳脫字元。
+    if ([n, entryIp, entryRdp].any(RegExp(r'[|\r\n]').hasMatch)) {
+      setRelayStatusLocal('⚠️ 電腦名稱、IP 和 RDP 位址不能包含「|」或換行');
+      return null;
+    }
     var found = false;
     for (final c in cfg.computers) {
       if (c.name.toLowerCase() == n.toLowerCase()) {
@@ -702,6 +710,7 @@ class AppState extends ChangeNotifier {
   void relayAddressChanged(String text) {
     if (_listRelay == null || _listRelay == cleanRelayIp(text)) return;
     cancelQuickConnect();
+    _finishWake();
     connectTimedOut = false;
     _listRelay = null;
     remoteNames = [];
@@ -713,7 +722,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchRemoteList(String ipText) async {
-    if (remoteBusy) return;
+    if (remoteBusy || _disposed) return;
     connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
@@ -726,6 +735,7 @@ class AppState extends ChangeNotifier {
     remoteStatus = '⏳ 取得電腦清單…';
     notifyListeners();
     final r = await _relayGet(ip, '/computers');
+    if (_disposed) return;
     if (r.isErr) {
       remoteBusy = false;
       remoteStatus = '❌ ${r.body}';
@@ -743,11 +753,12 @@ class AppState extends ChangeNotifier {
     for (final line in const LineSplitter().convert(r.body)) {
       if (line.trim().isEmpty) continue;
       final parts = line.split('|');
+      if (parts.length != 3 && parts.length != 4) continue;
       final name = parts[0].trim();
-      if (parts.length < 3 || name.isEmpty || map.containsKey(name)) continue;
+      if (name.isEmpty || map.containsKey(name)) continue;
       names.add(name);
       final ipPart = parts[2].trim();
-      final rdpPart = parts.length >= 4 ? parts[3].trim() : '';
+      final rdpPart = parts.length == 4 ? parts[3].trim() : '';
       map[name] = rdpPart.isNotEmpty ? rdpPart : ipPart;
     }
     if (names.isEmpty && r.trimmed.isNotEmpty) {
@@ -756,9 +767,11 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (cfg.lastRelayIp != ip) {
-      cfg.lastRelayIp = ip;
+      cfg.rememberRelay(ip);
       await _persist();
+      if (_disposed) return;
     }
+    final previous = _listRelay == ip ? selectedName : null;
     _listRelay = ip;
     remoteNames = names;
     remoteRdp = map;
@@ -769,8 +782,8 @@ class AppState extends ChangeNotifier {
       rdpFieldRevision++;
       remoteStatus = '⚠️ 中繼端尚未新增任何電腦';
     } else {
-      selectedName = names.first;
-      rdpFile = cfg.rdpFiles[names.first] ?? '';
+      selectedName = names.contains(previous) ? previous : names.first;
+      rdpFile = cfg.rdpFiles[selectedName] ?? '';
       rdpFieldRevision++;
       remoteStatus = '✅ 已取得 ${names.length} 台電腦，選擇後按「一鍵連線」即可自動喚醒並開啟遠端桌面';
     }
@@ -779,6 +792,7 @@ class AppState extends ChangeNotifier {
 
   void selectRemote(String? name) {
     cancelQuickConnect();
+    _finishWake();
     connectTimedOut = false;
     selectedName = name;
     rdpFile = (name == null) ? '' : (cfg.rdpFiles[name] ?? '');
@@ -835,7 +849,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> checkRemote(String ipText) async {
-    if (remoteBusy) return;
+    if (remoteBusy || _disposed) return;
     connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
@@ -852,19 +866,27 @@ class AppState extends ChangeNotifier {
       ip,
       '/check?name=${Uri.encodeQueryComponent(name)}',
     );
-    if (r.isErr) {
-      remoteStatus = '❌ ${r.body}';
-    } else if (r.ok && r.trimmed == 'online') {
-      remoteStatus = '🟢 $name 已上線';
-    } else {
-      remoteStatus = '🔴 $name 離線';
-    }
+    if (_disposed) return;
+    remoteStatus =
+        r.checkError ??
+        (r.trimmed == 'online' ? '🟢 $name 已上線' : '🔴 $name 離線');
     remoteBusy = false;
     notifyListeners();
   }
 
+  void _finishWake([String? message]) {
+    final wake = _wake;
+    if (wake == null) return;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _wake = null;
+    remoteBusy = false;
+    wake.complete();
+    if (message != null && !_disposed) setRemoteStatus(message);
+  }
+
   Future<void> wakeRemote(String ipText) async {
-    if (remoteBusy) return;
+    if (remoteBusy || _disposed) return;
     connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
@@ -879,66 +901,50 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final wake = _wake = Completer<void>();
+    final query = 'name=${Uri.encodeQueryComponent(name)}';
     remoteBusy = true;
-    remoteStatus = '📡 發送開機指令給 $name …';
-    notifyListeners();
-    final r = await _relayGet(
-      ip,
-      '/wol?name=${Uri.encodeQueryComponent(name)}',
-    );
-    if (r.isErr) {
-      remoteBusy = false;
-      remoteStatus = '❌ ${r.body}';
-      notifyListeners();
+    setRemoteStatus('📡 發送開機指令給 $name …');
+    final r = await _relayGet(ip, '/wol?$query');
+    if (_wake != wake) return;
+    final error = r.wakeError;
+    if (error != null) {
+      _finishWake(error);
       return;
     }
-    if (r.code == '404') {
-      remoteBusy = false;
-      remoteStatus = '❌ 中繼端找不到這台電腦，請重新取得清單';
-      notifyListeners();
-      return;
-    }
-    if (!r.ok) {
-      remoteBusy = false;
-      remoteStatus = '❌ 伺服器回應：${r.code}';
-      notifyListeners();
-      return;
-    }
-    remoteStatus = '📡 開機指令已發送，等待 $name 上線…';
-    notifyListeners();
 
-    final token = ++_pollToken;
-    polling = true;
-    for (var i = 1; i <= 20; i++) {
-      await Future<void>.delayed(const Duration(seconds: 3));
-      if (!polling || token != _pollToken) return;
-      final c = await _relayGet(
-        ip,
-        '/check?name=${Uri.encodeQueryComponent(name)}',
-      );
-      if (!polling || token != _pollToken) return;
-      if (c.ok && c.trimmed == 'online') {
-        polling = false;
-        remoteBusy = false;
-        remoteStatus = '✅ $name 已上線（等了約 ${i * 3} 秒）';
-        notifyListeners();
+    // 等待時間含 HTTP 耗時；前一次檢查未回來時只計時，不發出重複請求。
+    const interval = Duration(seconds: 3);
+    var checking = false;
+    _pollTimer = Timer.periodic(interval, (timer) async {
+      final elapsed = timer.tick * interval.inSeconds;
+      if (elapsed >= 60) {
+        _finishWake('⚠️ 已等待 60 秒仍未確認上線，請檢查 WoL 設定或電腦 IP');
         return;
       }
-      if (c.isErr && i == 1) {
-        remoteStatus = '⚠️ ${c.body}';
+      if (checking) return;
+      checking = true;
+      final result = await _relayGet(ip, '/check?$query');
+      if (!timer.isActive) return;
+      checking = false;
+      final error = result.checkError;
+      final seconds = timer.tick * interval.inSeconds;
+      if (result.isErr) {
+        setRemoteStatus('⚠️ ${result.body}，將繼續檢查（$seconds 秒 / 60 秒）');
+      } else if (error != null) {
+        _finishWake(error);
+      } else if (result.trimmed == 'online') {
+        _finishWake('✅ $name 已上線（等了約 $seconds 秒）');
       } else {
-        remoteStatus = '⏳ 開機中… 已等待 ${i * 3} 秒 / 60 秒';
+        setRemoteStatus('⏳ 開機中… 已等待 $seconds 秒 / 60 秒');
       }
-      notifyListeners();
-    }
-    polling = false;
-    remoteBusy = false;
-    remoteStatus = '⚠️ 已等待 60 秒仍未上線，請確認 WoL 設定或電腦 IP';
-    notifyListeners();
+    });
+    setRemoteStatus('📡 開機指令已發送，等待 $name 上線…');
+    await wake.future;
   }
 
   Future<void> shutdownRemote(String ipText) async {
-    if (remoteBusy) return;
+    if (remoteBusy || _disposed) return;
     connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
@@ -955,6 +961,7 @@ class AppState extends ChangeNotifier {
       ip,
       '/shutdown?name=${Uri.encodeQueryComponent(name)}',
     );
+    if (_disposed) return;
     remoteBusy = false;
     if (r.isErr) {
       remoteStatus = '❌ ${r.body}';
@@ -1102,9 +1109,8 @@ class AppState extends ChangeNotifier {
 
   void resetRemoteBusy() {
     cancelQuickConnect();
+    _finishWake();
     remoteBusy = false;
-    polling = false;
-    _pollToken++;
     notifyListeners();
   }
 }
