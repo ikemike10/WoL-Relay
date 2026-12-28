@@ -41,6 +41,31 @@ Future<void> _screen(WidgetTester tester, Widget home, Size size) async {
 }
 
 void main() {
+  testWidgets('調整視窗跨越寬窄版時保留未儲存的電腦名稱和中繼位址', (tester) async {
+    final app = _TestApp();
+    addTearDown(app.dispose);
+    await _screen(tester, HomeShell(app: app), const Size(800, 800));
+    Finder field(String label) => find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == label,
+    );
+    await tester.enterText(field('名稱'), '客廳草稿');
+    await tester.tap(find.text('控制端'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field('中繼位址'), 'new-relay.example');
+    for (final width in [1050.0, 800.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field('中繼位址')).controller!.text,
+        'new-relay.example',
+      );
+    }
+    await tester.tap(find.text('中繼端'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field('名稱')).controller!.text, '客廳草稿');
+    expect(app.defaultRelayIp, isEmpty);
+  });
+
   for (final size in [const Size(320, 640), const Size(900, 620)]) {
     testWidgets('從導覽列進入關於再返回，保留控制端輸入（${size.width}）', (tester) async {
       final app = _TestApp();

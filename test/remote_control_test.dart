@@ -17,6 +17,13 @@ class _MemoryStore extends ConfigStore {
   Future<void> save(AppConfig cfg) async => saved = cfg.toJsonString();
 }
 
+class _DelayedStore extends ConfigStore {
+  final saved = Completer<void>();
+
+  @override
+  Future<void> save(AppConfig cfg) => saved.future;
+}
+
 AppState _controller(Future<HttpResult> Function(String) request) {
   final app =
       AppState(
@@ -32,6 +39,86 @@ AppState _controller(Future<HttpResult> Function(String) request) {
 }
 
 void main() {
+  test('第一次清單未回來就換中繼，忽略舊回應且不記住過期位址', () async {
+    final old = Completer<HttpResult>();
+    final store = _MemoryStore();
+    final app = AppState(store: store, relayGet: (_, _) => old.future);
+    addTearDown(app.dispose);
+    final request = app.fetchRemoteList(_relay);
+    app.relayAddressChanged('new.example');
+    old.complete(const HttpResult('200', _computer));
+    await request;
+    expect(app.remoteNames, isEmpty);
+    expect(app.defaultRelayIp, isEmpty);
+    expect(store.saved, isEmpty);
+    expect(app.remoteBusy, isFalse);
+  });
+
+  test('取消再向同一中繼取清單，早一輪回應不會解鎖新請求', () async {
+    final first = Completer<HttpResult>();
+    final second = Completer<HttpResult>();
+    var calls = 0;
+    final app = _controller((_) => ++calls == 1 ? first.future : second.future);
+    final old = app.fetchRemoteList(_relay);
+    app.resetRemoteBusy();
+    final latest = app.fetchRemoteList(_relay);
+    first.complete(const HttpResult('ERR', '舊回應'));
+    await old;
+    expect(app.remoteBusy, isTrue);
+    expect(app.remoteStatus, isNot(contains('舊回應')));
+    second.complete(const HttpResult('200', _computer));
+    await latest;
+    expect(app.selectedName, 'PC');
+    expect(app.remoteBusy, isFalse);
+  });
+
+  test('切換目標後，舊的檢查結果不能覆蓋新選擇', () async {
+    final pending = Completer<HttpResult>();
+    final app = _controller((_) => pending.future);
+    app.remoteNames.add('Work');
+    final run = app.checkRemote(_relay);
+    app.selectRemote('Work');
+    final status = app.remoteStatus;
+    pending.complete(const HttpResult('200', 'online'));
+    await run;
+    expect(app.remoteStatus, status);
+    expect(app.remoteBusy, isFalse);
+  });
+
+  test('同一台電腦更新清單時保留手動編輯的 RDP 檔，換台時重設', () async {
+    final app = _controller(
+      (_) async => const HttpResult(
+        '200',
+        '${_computer}Work|11:22:33:44:55:66|192.168.1.3|\n',
+      ),
+    );
+    app.cfg.rdpFiles['PC'] = 'saved.rdp';
+    await app.fetchRemoteList(_relay);
+    app.setRdpText('edited.rdp');
+    await app.fetchRemoteList(_relay);
+    expect(app.rdpFile, 'edited.rdp');
+    expect(app.cfg.rdpFiles['PC'], 'saved.rdp');
+    app.selectRemote('Work');
+    expect(app.rdpFile, isEmpty);
+  });
+
+  for (final clear in [false, true]) {
+    test('${clear ? '清除' : '選擇'} RDP 檔後切換電腦，舊設定寫入完成時保留新狀態', () async {
+      final store = _DelayedStore();
+      final app = AppState(store: store)..selectedName = 'PC';
+      addTearDown(app.dispose);
+      app.cfg.rdpFiles['Work'] = 'work.rdp';
+      final run = clear ? app.clearRdpFile() : app.pickRdpFile('pc.rdp');
+      app.selectRemote('Work');
+      final status = app.remoteStatus;
+      store.saved.complete();
+      await run;
+      expect(app.remoteStatus, status);
+      expect(app.rdpFile, 'work.rdp');
+      expect(app.cfg.rdpFiles['PC'], clear ? isNull : 'pc.rdp');
+    });
+  }
+
   test('檢查狀態只在中繼端明確回報 offline 時顯示離線', () async {
     var reply = const HttpResult('200', 'offline\r\n');
     final app = _controller((_) async => reply);

@@ -76,6 +76,8 @@ class AppState extends ChangeNotifier {
   int rdpFieldRevision = 0;
   String remoteStatus = '尚未取得清單';
   String? _listRelay;
+  String? _requestRelay;
+  int _requestId = 0;
   bool remoteBusy = false;
   Completer<void>? _wake;
   Timer? _pollTimer;
@@ -302,6 +304,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    _invalidateRequest();
     cancelQuickConnect();
     _finishWake();
     _ticker?.cancel();
@@ -707,8 +710,26 @@ class AppState extends ChangeNotifier {
     return raw;
   }
 
+  // 同一個位址也可能被取消後重新查詢。只有目前的請求能更新畫面或解除忙碌狀態。
+  int _beginRequest(String relay, String message) {
+    final id = ++_requestId;
+    _requestRelay = relay;
+    remoteBusy = true;
+    setRemoteStatus(message);
+    return id;
+  }
+
+  void _invalidateRequest() {
+    if (_requestRelay == null) return;
+    _requestId++;
+    _requestRelay = null;
+    remoteBusy = false;
+  }
+
   void relayAddressChanged(String text) {
-    if (_listRelay == null || _listRelay == cleanRelayIp(text)) return;
+    final relay = _requestRelay ?? _listRelay;
+    if (relay == null || relay == cleanRelayIp(text)) return;
+    _invalidateRequest();
     cancelQuickConnect();
     _finishWake();
     connectTimedOut = false;
@@ -731,21 +752,12 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    remoteBusy = true;
-    remoteStatus = '⏳ 取得電腦清單…';
-    notifyListeners();
+    final request = _beginRequest(ip, '⏳ 取得電腦清單…');
     final r = await _relayGet(ip, '/computers');
-    if (_disposed) return;
-    if (r.isErr) {
-      remoteBusy = false;
-      remoteStatus = '❌ ${r.body}';
-      notifyListeners();
-      return;
-    }
+    if (_disposed || request != _requestId) return;
     if (!r.ok) {
-      remoteBusy = false;
-      remoteStatus = '❌ 伺服器回應：${r.code}';
-      notifyListeners();
+      _invalidateRequest();
+      setRemoteStatus(r.isErr ? '❌ ${r.body}' : '❌ 伺服器回應：${r.code}');
       return;
     }
     final names = <String>[];
@@ -762,35 +774,38 @@ class AppState extends ChangeNotifier {
       map[name] = rdpPart.isNotEmpty ? rdpPart : ipPart;
     }
     if (names.isEmpty && r.trimmed.isNotEmpty) {
-      remoteBusy = false;
+      _invalidateRequest();
       setRemoteStatus('❌ 回應格式不符，請確認選到執行 WoL Relay 的裝置');
       return;
     }
     if (cfg.lastRelayIp != ip) {
       cfg.rememberRelay(ip);
       await _persist();
-      if (_disposed) return;
+      if (_disposed || request != _requestId) return;
     }
-    final previous = _listRelay == ip ? selectedName : null;
+    _invalidateRequest();
+    final keepSelection = _listRelay == ip && names.contains(selectedName);
     _listRelay = ip;
     remoteNames = names;
     remoteRdp = map;
-    remoteBusy = false;
     if (names.isEmpty) {
       selectedName = null;
       rdpFile = '';
       rdpFieldRevision++;
       remoteStatus = '⚠️ 中繼端尚未新增任何電腦';
     } else {
-      selectedName = names.contains(previous) ? previous : names.first;
-      rdpFile = cfg.rdpFiles[selectedName] ?? '';
-      rdpFieldRevision++;
+      if (!keepSelection) {
+        selectedName = names.first;
+        rdpFile = cfg.rdpFiles[selectedName] ?? '';
+        rdpFieldRevision++;
+      }
       remoteStatus = '✅ 已取得 ${names.length} 台電腦，選擇後按「一鍵連線」即可自動喚醒並開啟遠端桌面';
     }
     notifyListeners();
   }
 
   void selectRemote(String? name) {
+    _invalidateRequest();
     cancelQuickConnect();
     _finishWake();
     connectTimedOut = false;
@@ -817,12 +832,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> pickRdpFile(String? path) async {
-    if (remoteBusy || path == null || path.trim().isEmpty) return;
+    if (_disposed || remoteBusy || path == null || path.trim().isEmpty) return;
     connectTimedOut = false;
     rdpFile = path.trim();
     cfg.rdpFile = rdpFile;
     if (selectedName != null) cfg.rdpFiles[selectedName!] = rdpFile;
-    await _persist();
     rdpFieldRevision++;
     if (selectedName != null) {
       remoteStatus = '📄 已設定「$selectedName」使用 ${baseName(rdpFile)}';
@@ -830,15 +844,15 @@ class AppState extends ChangeNotifier {
       remoteStatus = '📄 已選擇 RDP 檔：${baseName(rdpFile)}';
     }
     notifyListeners();
+    await _persist();
   }
 
   Future<void> clearRdpFile() async {
-    if (remoteBusy) return;
+    if (_disposed || remoteBusy) return;
     connectTimedOut = false;
     rdpFile = '';
     if (selectedName != null) cfg.rdpFiles.remove(selectedName);
     cfg.rdpFile = '';
-    await _persist();
     rdpFieldRevision++;
     if (selectedName != null) {
       remoteStatus = '已清除「$selectedName」的 RDP 檔，改用 IP 連線';
@@ -846,6 +860,7 @@ class AppState extends ChangeNotifier {
       remoteStatus = '已清除 RDP 檔，改用電腦 IP 連線';
     }
     notifyListeners();
+    await _persist();
   }
 
   Future<void> checkRemote(String ipText) async {
@@ -859,18 +874,16 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    remoteBusy = true;
-    remoteStatus = '⏳ 檢查 $name 狀態…';
-    notifyListeners();
+    final request = _beginRequest(ip, '⏳ 檢查 $name 狀態…');
     final r = await _relayGet(
       ip,
       '/check?name=${Uri.encodeQueryComponent(name)}',
     );
-    if (_disposed) return;
+    if (_disposed || request != _requestId) return;
+    _invalidateRequest();
     remoteStatus =
         r.checkError ??
         (r.trimmed == 'online' ? '🟢 $name 已上線' : '🔴 $name 離線');
-    remoteBusy = false;
     notifyListeners();
   }
 
@@ -954,15 +967,13 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    remoteBusy = true;
-    remoteStatus = '⏳ 正在送出 $name 的關機指令…';
-    notifyListeners();
+    final request = _beginRequest(ip, '⏳ 正在送出 $name 的關機指令…');
     final r = await _relayGet(
       ip,
       '/shutdown?name=${Uri.encodeQueryComponent(name)}',
     );
-    if (_disposed) return;
-    remoteBusy = false;
+    if (_disposed || request != _requestId) return;
+    _invalidateRequest();
     if (r.isErr) {
       remoteStatus = '❌ ${r.body}';
     } else if (r.code == '404') {
@@ -1108,6 +1119,7 @@ class AppState extends ChangeNotifier {
   }
 
   void resetRemoteBusy() {
+    _invalidateRequest();
     cancelQuickConnect();
     _finishWake();
     remoteBusy = false;

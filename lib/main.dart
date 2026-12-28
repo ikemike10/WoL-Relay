@@ -343,60 +343,49 @@ class _HomeShellState extends State<HomeShell>
                 AboutPage(app: app),
               ],
             );
-            if (wide) {
-              return Scaffold(
-                body: Row(
-                  children: [
-                    _buildRail(),
-                    Expanded(
-                      child: SafeArea(
-                        left: false,
-                        child: Column(
-                          children: [
-                            _buildHeader(narrow: false),
-                            if (app.availableUpdate != null &&
-                                !app.updateDismissed)
-                              UpdateBanner(app: app),
-                            Expanded(child: pages),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
+            // 切換導覽列時保留頁面樹，避免輸入中的欄位和捲動位置被重設。
             return Scaffold(
-              body: SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    _buildHeader(narrow: true),
-                    if (app.availableUpdate != null && !app.updateDismissed)
-                      UpdateBanner(app: app),
-                    Expanded(child: pages),
-                  ],
-                ),
-              ),
-              bottomNavigationBar: NavigationBar(
-                selectedIndex: _page.index,
-                onDestinationSelected: (i) =>
-                    setState(() => _page = _Section.values[i]),
-                backgroundColor: M3.surface,
-                indicatorColor: M3.primaryContainer,
-                surfaceTintColor: Colors.transparent,
-                destinations: [
-                  for (final section in _Section.values)
-                    NavigationDestination(
-                      icon: Icon(section.icon),
-                      selectedIcon: Icon(
-                        section.selectedIcon,
-                        color: M3.onPrimaryContainer,
+              body: Row(
+                children: [
+                  if (wide) _buildRail(),
+                  Expanded(
+                    child: SafeArea(
+                      left: !wide,
+                      bottom: wide,
+                      child: Column(
+                        children: [
+                          _buildHeader(narrow: !wide),
+                          if (app.availableUpdate != null &&
+                              !app.updateDismissed)
+                            UpdateBanner(app: app),
+                          Expanded(child: pages),
+                        ],
                       ),
-                      label: section.label,
                     ),
+                  ),
                 ],
               ),
+              bottomNavigationBar: wide
+                  ? null
+                  : NavigationBar(
+                      selectedIndex: _page.index,
+                      onDestinationSelected: (i) =>
+                          setState(() => _page = _Section.values[i]),
+                      backgroundColor: M3.surface,
+                      indicatorColor: M3.primaryContainer,
+                      surfaceTintColor: Colors.transparent,
+                      destinations: [
+                        for (final section in _Section.values)
+                          NavigationDestination(
+                            icon: Icon(section.icon),
+                            selectedIcon: Icon(
+                              section.selectedIcon,
+                              color: M3.onPrimaryContainer,
+                            ),
+                            label: section.label,
+                          ),
+                      ],
+                    ),
             );
           },
         );
