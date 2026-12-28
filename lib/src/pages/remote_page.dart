@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../dialogs.dart';
 import '../net.dart';
+import '../quick_connect.dart';
 import '../tailscale_widgets.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -72,6 +73,12 @@ class _RemotePageState extends State<RemotePage> {
 
   Future<void> _openRdp() async {
     final dlg = await app.openRemoteRdp();
+    if (dlg != null && mounted) await showAppDialog(context, dlg);
+  }
+
+  Future<void> _quickConnect() async {
+    FocusScope.of(context).unfocus();
+    final dlg = await app.quickConnect(_ip.text);
     if (dlg != null && mounted) await showAppDialog(context, dlg);
   }
 
@@ -244,7 +251,21 @@ class _RemotePageState extends State<RemotePage> {
       onChanged: app.remoteBusy ? null : app.selectRemote,
     );
 
-    final wakeBtn = FilledButton.icon(
+    final connectBtn = app.connecting
+        ? OutlinedButton.icon(
+            onPressed: app.cancelQuickConnect,
+            icon: const Icon(Icons.close_rounded, size: 18),
+            label: const Text('取消連線'),
+          )
+        : FilledButton.icon(
+            onPressed: app.remoteBusy || !hasSel ? null : _quickConnect,
+            icon: Icon(
+              app.connectTimedOut ? Icons.refresh_rounded : Icons.bolt_rounded,
+              size: 20,
+            ),
+            label: Text(app.connectTimedOut ? '重試連線' : '一鍵連線'),
+          );
+    final wakeBtn = FilledButton.tonalIcon(
       onPressed: app.remoteBusy || !hasSel
           ? null
           : () => app.wakeRemote(_ip.text),
@@ -259,7 +280,7 @@ class _RemotePageState extends State<RemotePage> {
       label: const Text('檢查'),
     );
     final rdpBtn = FilledButton.tonalIcon(
-      onPressed: _openRdp,
+      onPressed: app.remoteBusy ? null : _openRdp,
       icon: const Icon(Icons.desktop_windows_rounded, size: 18),
       label: const Text('遠端桌面'),
     );
@@ -281,11 +302,14 @@ class _RemotePageState extends State<RemotePage> {
         children: [
           LayoutBuilder(
             builder: (context, c) {
-              if (c.maxWidth >= 900) {
+              if (c.maxWidth >= 900 &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 16) {
                 return Row(
                   children: [
                     Expanded(flex: 4, child: dropdown),
                     const SizedBox(width: 10),
+                    connectBtn,
+                    const SizedBox(width: 8),
                     wakeBtn,
                     const SizedBox(width: 8),
                     checkBtn,
@@ -301,6 +325,8 @@ class _RemotePageState extends State<RemotePage> {
                 children: [
                   dropdown,
                   const SizedBox(height: 10),
+                  connectBtn,
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -310,11 +336,20 @@ class _RemotePageState extends State<RemotePage> {
               );
             },
           ),
+          if (app.connecting) ...[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(
+              value: app.connectSeconds / QuickConnect.limit,
+              semanticsLabel: '等待遠端桌面',
+            ),
+            const SizedBox(height: 6),
+            HintText('已等候 ${app.connectSeconds} 秒 / ${QuickConnect.limit} 秒'),
+          ],
           if (app.isWindows) ...[
             const SizedBox(height: 12),
             _buildRdpFileSection(),
           ],
-          if (app.remoteBusy) ...[
+          if (app.remoteBusy && !app.connecting) ...[
             const SizedBox(height: 12),
             const ClipRRect(
               borderRadius: BorderRadius.all(Radius.circular(6)),
@@ -334,6 +369,7 @@ class _RemotePageState extends State<RemotePage> {
   Widget _buildRdpFileSection() {
     final field = TextField(
       controller: _rdp,
+      enabled: !app.remoteBusy,
       onChanged: app.setRdpText,
       decoration: const InputDecoration(
         labelText: 'RDP 檔',
@@ -346,12 +382,12 @@ class _RemotePageState extends State<RemotePage> {
       ),
     );
     final browseBtn = OutlinedButton.icon(
-      onPressed: _pickRdpFile,
+      onPressed: app.remoteBusy ? null : _pickRdpFile,
       icon: const Icon(Icons.folder_open_rounded, size: 18),
       label: const Text('瀏覽…'),
     );
     final clearBtn = TextButton.icon(
-      onPressed: () => app.clearRdpFile(),
+      onPressed: app.remoteBusy ? null : app.clearRdpFile,
       icon: const Icon(Icons.close_rounded, size: 18),
       label: const Text('清除'),
     );
@@ -391,22 +427,16 @@ class _RemotePageState extends State<RemotePage> {
   // 說明
   // ---------------------------------------------------------------------------
   Widget _buildHelpCard() {
-    final text = app.isWindows
-        ? '1. 兩端連上同一區網，或使用可互通的 Tailscale 網路。\n'
-              '2. 中繼端（手機或常開電腦）先「啟動中繼服務」。\n'
-              '3. 「取得電腦清單」→ 選電腦 →「開 機」；送出後每 3 秒偵測，最多等 60 秒。\n'
-              '4. 「遠端桌面」用 Windows 內建 mstsc 連線，需先開啟遠端桌面功能。\n'
-              '5. 每台電腦可各自指定 .rdp 檔：選電腦後在「RDP 檔」按「瀏覽…」，\n'
-              '　 之後按「遠端桌面」即以該檔（含帳號／設定）連線。\n\n'
-              '「關機」會要求 Windows 中繼端立即關閉目標電腦，請先儲存工作。\n\n'
-              '喚醒成功率：休眠 S4／關機 S5 用有線最穩；睡眠 S0 多半叫不醒。'
-        : '1. 兩端連上同一區網，或使用可互通的 Tailscale 網路。\n'
-              '2. 中繼端（手機或常開電腦）先「啟動中繼服務」。\n'
-              '3. 「取得電腦清單」→ 選電腦 →「開 機」；送出後每 3 秒偵測，最多等 60 秒。\n'
-              '4. 「遠端桌面」會開啟 Microsoft Remote Desktop（需先安裝），被控電腦需開啟遠端桌面功能。\n'
-              '5. 中繼端每台電腦的「RDP 位址」可填 Tailscale IP 或 MagicDNS，留空則用區網 IP。\n\n'
-              '「關機」只有 Windows 中繼端可用，會立即關閉目標電腦，請先儲存工作。\n\n'
-              '喚醒成功率：休眠 S4／關機 S5 用有線最穩；睡眠 S0 多半叫不醒。';
+    final client = app.isWindows
+        ? 'Windows 使用內建的遠端桌面。指定 .rdp 檔後，會優先使用檔案中的連線位址。'
+        : '請先安裝 Microsoft 遠端桌面用戶端，等待期間請保持此 App 在前景。';
+    final text =
+        '1. 在常開裝置啟動中繼服務，透過區網或 Tailscale 連線。\n'
+        '2. 取得清單並選擇電腦。按「一鍵連線」會在離線時喚醒電腦，等遠端桌面可連線後自動開啟。\n'
+        '3. 最多等待 ${QuickConnect.limit} 秒。取消會停止自動連線，已送出的開機指令仍會生效。\n'
+        '4. 目標電腦需啟用遠端桌面，RDP 位址可填 Tailscale IP 或 MagicDNS，留空使用區網 IP。$client\n\n'
+        '只要喚醒可按「開機」，只要開啟用戶端可按「遠端桌面」。\n'
+        '「關機」需要 Windows 中繼端，會立即關閉目標電腦，請先儲存工作。';
     return M3Card(
       title: '說明',
       icon: Icons.info_outline_rounded,

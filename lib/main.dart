@@ -114,7 +114,7 @@ enum _Section {
   ),
   remote(
     '控制端',
-    '從遠端喚醒家中電腦，接著一鍵開啟遠端桌面',
+    '一鍵喚醒家中電腦，等遠端桌面就緒後自動開啟',
     Icons.desktop_windows_outlined,
     Icons.desktop_windows_rounded,
   ),
@@ -172,6 +172,10 @@ class _HomeShellState extends State<HomeShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       app.onResume();
+    } else if (state == AppLifecycleState.paused &&
+        app.isAndroid &&
+        app.connecting) {
+      app.cancelQuickConnect(message: '切換到背景，已取消一鍵連線。請回到前景後重試。');
     }
   }
 

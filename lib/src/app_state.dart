@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'models.dart';
 import 'native.dart';
 import 'net.dart';
+import 'quick_connect.dart';
+import 'rdp.dart';
 import 'relay_server.dart';
 import 'store.dart';
 import 'tailscale.dart';
@@ -15,9 +17,15 @@ import 'update.dart';
 String baseName(String path) => path.replaceAll('\\', '/').split('/').last;
 
 class AppState extends ChangeNotifier {
-  AppState({ConfigStore? store}) : _store = store ?? ConfigStore();
+  AppState({
+    ConfigStore? store,
+    this._relayGet = relayHttpGet,
+    this._rdpReady = rdpReachable,
+  }) : _store = store ?? ConfigStore();
 
   final ConfigStore _store;
+  final Future<HttpResult> Function(String, String) _relayGet;
+  final Future<bool> Function(RdpEndpoint) _rdpReady;
   final RelayServer _server = RelayServer();
 
   AppConfig cfg = AppConfig();
@@ -71,6 +79,10 @@ class AppState extends ChangeNotifier {
   bool remoteBusy = false;
   bool polling = false;
   int _pollToken = 0;
+  QuickConnect? _quick;
+  bool get connecting => _quick != null;
+  int get connectSeconds => _quick?.elapsed ?? 0;
+  bool connectTimedOut = false;
 
   bool get isAndroid => Platform.isAndroid;
   bool get isWindows => Platform.isWindows;
@@ -280,12 +292,15 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _quick?.cancel();
+    _quick = null;
     _ticker?.cancel();
     _server.stop();
     super.dispose();
   }
 
   Future<void> shutdown() async {
+    cancelQuickConnect();
     _ticker?.cancel();
     if (Platform.isAndroid) {
       try {
@@ -686,6 +701,8 @@ class AppState extends ChangeNotifier {
 
   void relayAddressChanged(String text) {
     if (_listRelay == null || _listRelay == cleanRelayIp(text)) return;
+    cancelQuickConnect();
+    connectTimedOut = false;
     _listRelay = null;
     remoteNames = [];
     remoteRdp = {};
@@ -697,6 +714,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> fetchRemoteList(String ipText) async {
     if (remoteBusy) return;
+    connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     if (ip.isEmpty) {
@@ -707,7 +725,7 @@ class AppState extends ChangeNotifier {
     remoteBusy = true;
     remoteStatus = '⏳ 取得電腦清單…';
     notifyListeners();
-    final r = await relayHttpGet(ip, '/computers');
+    final r = await _relayGet(ip, '/computers');
     if (r.isErr) {
       remoteBusy = false;
       remoteStatus = '❌ ${r.body}';
@@ -754,12 +772,14 @@ class AppState extends ChangeNotifier {
       selectedName = names.first;
       rdpFile = cfg.rdpFiles[names.first] ?? '';
       rdpFieldRevision++;
-      remoteStatus = '✅ 已取得 ${names.length} 台電腦，請選擇後按「開機」或「遠端桌面」';
+      remoteStatus = '✅ 已取得 ${names.length} 台電腦，選擇後按「一鍵連線」即可自動喚醒並開啟遠端桌面';
     }
     notifyListeners();
   }
 
   void selectRemote(String? name) {
+    cancelQuickConnect();
+    connectTimedOut = false;
     selectedName = name;
     rdpFile = (name == null) ? '' : (cfg.rdpFiles[name] ?? '');
     rdpFieldRevision++;
@@ -774,11 +794,17 @@ class AppState extends ChangeNotifier {
   }
 
   void setRdpText(String text) {
+    cancelQuickConnect();
     rdpFile = text;
+    if (connectTimedOut) {
+      connectTimedOut = false;
+      notifyListeners();
+    }
   }
 
   Future<void> pickRdpFile(String? path) async {
-    if (path == null || path.trim().isEmpty) return;
+    if (remoteBusy || path == null || path.trim().isEmpty) return;
+    connectTimedOut = false;
     rdpFile = path.trim();
     cfg.rdpFile = rdpFile;
     if (selectedName != null) cfg.rdpFiles[selectedName!] = rdpFile;
@@ -793,6 +819,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> clearRdpFile() async {
+    if (remoteBusy) return;
+    connectTimedOut = false;
     rdpFile = '';
     if (selectedName != null) cfg.rdpFiles.remove(selectedName);
     cfg.rdpFile = '';
@@ -807,6 +835,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> checkRemote(String ipText) async {
+    if (remoteBusy) return;
+    connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     final name = selectedName;
@@ -818,7 +848,7 @@ class AppState extends ChangeNotifier {
     remoteBusy = true;
     remoteStatus = '⏳ 檢查 $name 狀態…';
     notifyListeners();
-    final r = await relayHttpGet(
+    final r = await _relayGet(
       ip,
       '/check?name=${Uri.encodeQueryComponent(name)}',
     );
@@ -834,6 +864,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> wakeRemote(String ipText) async {
+    if (remoteBusy) return;
+    connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     final name = selectedName;
@@ -847,15 +879,10 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (polling) {
-      remoteStatus = '⏳ 正在等待上一台電腦上線…';
-      notifyListeners();
-      return;
-    }
     remoteBusy = true;
     remoteStatus = '📡 發送開機指令給 $name …';
     notifyListeners();
-    final r = await relayHttpGet(
+    final r = await _relayGet(
       ip,
       '/wol?name=${Uri.encodeQueryComponent(name)}',
     );
@@ -885,7 +912,7 @@ class AppState extends ChangeNotifier {
     for (var i = 1; i <= 20; i++) {
       await Future<void>.delayed(const Duration(seconds: 3));
       if (!polling || token != _pollToken) return;
-      final c = await relayHttpGet(
+      final c = await _relayGet(
         ip,
         '/check?name=${Uri.encodeQueryComponent(name)}',
       );
@@ -911,6 +938,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> shutdownRemote(String ipText) async {
+    if (remoteBusy) return;
+    connectTimedOut = false;
     relayAddressChanged(ipText);
     final ip = cleanRelayIp(ipText);
     final name = selectedName;
@@ -919,11 +948,10 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (remoteBusy) return;
     remoteBusy = true;
     remoteStatus = '⏳ 正在送出 $name 的關機指令…';
     notifyListeners();
-    final r = await relayHttpGet(
+    final r = await _relayGet(
       ip,
       '/shutdown?name=${Uri.encodeQueryComponent(name)}',
     );
@@ -941,9 +969,56 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<AppDialog?> quickConnect(String ipText) async {
+    if (remoteBusy || _disposed) return null;
+    relayAddressChanged(ipText);
+    final ip = cleanRelayIp(ipText);
+    final name = selectedName;
+    if (ip.isEmpty || name == null || !remoteNames.contains(name)) {
+      setRemoteStatus('⚠️ 請先取得清單並選擇一台電腦');
+      return null;
+    }
+    final attempt = QuickConnect(
+      name: name,
+      relay: ip,
+      address: remoteRdp[name] ?? '',
+      file: isWindows ? rdpFile.trim() : '',
+      onProgress: setRemoteStatus,
+      get: _relayGet,
+      ready: _rdpReady,
+    );
+    _quick = attempt;
+    connectTimedOut = false;
+    remoteBusy = true;
+    final ready = await attempt.start();
+    if (_disposed || _quick != attempt) return null;
+    _quick = null;
+    connectTimedOut = attempt.timedOut;
+    remoteStatus = attempt.status;
+    try {
+      if (!ready) return null;
+      notifyListeners();
+      return await openRemoteRdp();
+    } finally {
+      remoteBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void cancelQuickConnect({String message = '已取消一鍵連線'}) {
+    final attempt = _quick;
+    if (attempt == null) return;
+    _quick = null;
+    attempt.cancel();
+    remoteBusy = false;
+    if (!_disposed) setRemoteStatus(message);
+  }
+
   Future<AppDialog?> openRemoteRdp() async {
+    if (connecting || _disposed) return null;
+    connectTimedOut = false;
     final path = rdpFile.trim();
-    if (Platform.isWindows && path.isNotEmpty) {
+    if (isWindows && path.isNotEmpty) {
       if (!File(path).existsSync()) {
         remoteStatus = '❌ RDP 檔不存在';
         notifyListeners();
@@ -955,8 +1030,10 @@ class AppState extends ChangeNotifier {
       cfg.rdpFile = path;
       if (selectedName != null) cfg.rdpFiles[selectedName!] = path;
       await _persist();
+      if (_disposed) return null;
       try {
         await Process.start('mstsc', [path], mode: ProcessStartMode.detached);
+        if (_disposed) return null;
         remoteStatus = '🖥 已用 RDP 檔開啟：${baseName(path)}';
         notifyListeners();
       } catch (e) {
@@ -973,22 +1050,20 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return null;
     }
-    var host = (remoteRdp[name] ?? '').trim();
-    if (host.isEmpty) {
-      remoteStatus = '⚠️ 這台電腦沒有 IP／RDP 位址，請回中繼端補上';
-      notifyListeners();
+    final String host;
+    try {
+      host = RdpEndpoint.parse(remoteRdp[name] ?? '').address;
+    } on FormatException catch (e) {
+      setRemoteStatus('⚠️ ${e.message}');
       return null;
     }
-    host = host.replaceFirst(RegExp(r'^rdp://', caseSensitive: false), '');
-    host = host.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    host = host.split('/').first.trim();
-    if (!host.contains(':')) host = '$host:3389';
 
-    if (Platform.isWindows) {
+    if (isWindows) {
       try {
         await Process.start('mstsc', [
           '/v:$host',
         ], mode: ProcessStartMode.detached);
+        if (_disposed) return null;
         remoteStatus = '🖥 已開啟遠端桌面：$host';
         notifyListeners();
       } catch (e) {
@@ -1000,6 +1075,7 @@ class AppState extends ChangeNotifier {
     }
 
     final res = await Native.openRdp(host);
+    if (_disposed) return null;
     if (res == 'ok') {
       remoteStatus = '🖥 正在開啟遠端桌面：$host';
       notifyListeners();
@@ -1013,7 +1089,7 @@ class AppState extends ChangeNotifier {
         message:
             '請先安裝 Microsoft Remote Desktop（免費）。\n\n'
             '安裝後再按一次「遠端桌面」，就會自動連到：\n$host\n\n'
-            '※ 被控電腦需已開啟「遠端桌面」功能（Windows 專業版以上），且 3389 埠可連線。',
+            '※ 被控電腦需已開啟「遠端桌面」功能（Windows 專業版以上），且 RDP 埠可連線。',
         rdpInstall: true,
         copyText: host,
       );
@@ -1025,6 +1101,7 @@ class AppState extends ChangeNotifier {
   }
 
   void resetRemoteBusy() {
+    cancelQuickConnect();
     remoteBusy = false;
     polling = false;
     _pollToken++;
